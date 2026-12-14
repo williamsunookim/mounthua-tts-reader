@@ -384,15 +384,46 @@ fun SettingsScreen(
             ) {
                 IosSegmentedControl(
                     options = listOf(
-                        TtsEngineMode.GEMINI_TTS to "Gemini TTS",
-                        TtsEngineMode.OPENAI_TTS to "OpenAI TTS",
+                        TtsEngineMode.SUPERTONIC to "로컬 AI",
+                        TtsEngineMode.GEMINI_TTS to "Gemini",
+                        TtsEngineMode.OPENAI_TTS to "OpenAI",
                         TtsEngineMode.ANDROID_TTS to "기기 TTS"
                     ),
                     selected = settings.engineMode,
                     onSelect = { mode -> viewModel.updateSettings { it.copy(engineMode = mode) } }
                 )
 
-                if (settings.engineMode == TtsEngineMode.GEMINI_TTS) {
+                if (settings.engineMode == TtsEngineMode.SUPERTONIC) {
+                    val local = viewModel.localSpeech
+                    val state by local.install.collectAsState()
+                    val uri = androidx.compose.ui.platform.LocalUriHandler.current
+                    Text("Supertonic 2 · 한국어", fontWeight = FontWeight.SemiBold)
+                    Text("기기에서 10가지 음색을 인물별로 고정합니다. 음성 합성에는 API 키가 필요 없습니다. 화자 분석은 별도입니다.", fontSize = 13.sp)
+                    when {
+                        state.ready -> Text("설치 완료 · 오프라인 재생 가능")
+                        state.percent != null -> {
+                            Text("모델 다운로드 중 · ${state.percent}%")
+                            TextButton(onClick = { local.cancel() }) { Text("다운로드 취소") }
+                        }
+                        else -> {
+                            Text("Wi-Fi 권장 · 설치 전에는 자동 전환 설정에 따라 기기 TTS를 사용합니다.", fontSize = 12.sp)
+                            state.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                            TextButton(onClick = { uri.openUri(com.mounthua.ttsreader.tts.MODEL_LICENSE) }) {
+                                Text("Supertonic OpenRAIL 이용 조건 및 사용 제한 ↗")
+                            }
+                            Button(onClick = { local.download() }) { Text("조건에 동의하고 설치 · 267 MB") }
+                        }
+                    }
+                    IosSwitchRow(
+                        title = "감정 대사만 Gemini 사용",
+                        subtitle = "분노·슬픔·긴박 대사만 Google에 전송합니다. API 키가 있으면 요금이 발생할 수 있습니다.",
+                        checked = settings.geminiDrama,
+                        onCheckedChange = { v -> viewModel.updateSettings { it.copy(geminiDrama = v) } }
+                    )
+                }
+
+                if (settings.engineMode == TtsEngineMode.GEMINI_TTS ||
+                    (settings.engineMode == TtsEngineMode.SUPERTONIC && settings.geminiDrama)) {
                     if (settings.llmProvider == LlmProvider.CHATGPT_OAUTH) {
                         OutlinedTextField(
                             value = settings.geminiApiKey,

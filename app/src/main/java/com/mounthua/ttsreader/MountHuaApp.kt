@@ -46,6 +46,7 @@ class MountHuaApp : Application() {
         val openAiTts = OpenAiTtsClient(audioCache)
         val androidTts = AndroidTtsSynthesizer(this, audioCache)
         hybridTtsEngine = HybridTtsEngine(
+            local = com.mounthua.ttsreader.tts.LocalSpeech(this, audioCache),
             geminiTtsClient = geminiTts,
             openAiTtsClient = openAiTts,
             chatGptOAuthManager = chatGptOAuthManager,

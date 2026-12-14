@@ -22,8 +22,8 @@ class SettingsStore(context: Context) {
     private fun loadSettings(): AppSettings {
         val providerName = prefs.getString(KEY_LLM_PROVIDER, LlmProvider.CHATGPT_OAUTH.name)
             ?: LlmProvider.CHATGPT_OAUTH.name
-        val engineName = prefs.getString(KEY_ENGINE_MODE, TtsEngineMode.GEMINI_TTS.name)
-            ?: TtsEngineMode.GEMINI_TTS.name
+        val engineName = prefs.getString(KEY_ENGINE_MODE, TtsEngineMode.SUPERTONIC.name)
+            ?: TtsEngineMode.SUPERTONIC.name
         return AppSettings(
             llmProvider = runCatching { LlmProvider.valueOf(providerName) }
                 .getOrDefault(LlmProvider.CHATGPT_OAUTH),
@@ -33,7 +33,8 @@ class SettingsStore(context: Context) {
             openAiApiKey = prefs.getString(KEY_OPENAI_API_KEY, "") ?: "",
             geminiApiKey = prefs.getString(KEY_API_KEY, "") ?: "",
             engineMode = runCatching { TtsEngineMode.valueOf(engineName) }
-                .getOrDefault(TtsEngineMode.GEMINI_TTS),
+                .getOrDefault(TtsEngineMode.SUPERTONIC),
+            geminiDrama = prefs.getBoolean("gemini_drama", false),
             autoFallbackToAndroid = prefs.getBoolean(KEY_AUTO_FALLBACK, true),
             analysisModel = prefs.getString(KEY_ANALYSIS_MODEL, "gemini-2.5-flash") ?: "gemini-2.5-flash",
             ttsModel = prefs.getString(KEY_TTS_MODEL, "gemini-3.8-flash-tts")
@@ -77,6 +78,7 @@ class SettingsStore(context: Context) {
             .putString(KEY_CHATGPT_CUSTOM_CLIENT_ID, updated.chatGptCustomClientId.trim())
             .putString(KEY_OPENAI_API_KEY, updated.openAiApiKey.trim())
             .putString(KEY_API_KEY, updated.geminiApiKey.trim())
+            .putBoolean("gemini_drama", updated.geminiDrama)
             .putString(KEY_ENGINE_MODE, updated.engineMode.name)
             .putBoolean(KEY_AUTO_FALLBACK, updated.autoFallbackToAndroid)
             .putString(KEY_ANALYSIS_MODEL, updated.analysisModel.trim())

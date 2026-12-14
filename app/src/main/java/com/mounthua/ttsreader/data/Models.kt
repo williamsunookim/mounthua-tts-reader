@@ -25,6 +25,7 @@ enum class LlmProvider {
 }
 
 enum class TtsEngineMode {
+    SUPERTONIC,
     GEMINI_TTS,
     OPENAI_TTS,
     ANDROID_TTS
@@ -114,7 +115,8 @@ data class AppSettings(
     val chatGptCustomClientId: String = "",
     val openAiApiKey: String = "",
     val geminiApiKey: String = "",
-    val engineMode: TtsEngineMode = TtsEngineMode.GEMINI_TTS,
+    val engineMode: TtsEngineMode = TtsEngineMode.SUPERTONIC,
+    val geminiDrama: Boolean = false,
     val autoFallbackToAndroid: Boolean = true,
     val analysisModel: String = "gemini-2.5-flash",
     val ttsModel: String = "gemini-3.8-flash-tts",

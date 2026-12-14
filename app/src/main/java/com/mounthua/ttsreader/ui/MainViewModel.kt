@@ -48,6 +48,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val settingsStore = app.settingsStore
     val playbackManager = app.playbackManager
 
+    val localSpeech = app.hybridTtsEngine.local
     val settings: StateFlow<AppSettings> = settingsStore.settings
     val chatGptSession: StateFlow<ChatGptAuthSession> = settingsStore.chatGptSession
     val playbackState: StateFlow<PlaybackUiState> = playbackManager.state
@@ -273,7 +274,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val next = when (settings.value.engineMode) {
             TtsEngineMode.GEMINI_TTS -> TtsEngineMode.OPENAI_TTS
             TtsEngineMode.OPENAI_TTS -> TtsEngineMode.ANDROID_TTS
-            TtsEngineMode.ANDROID_TTS -> TtsEngineMode.GEMINI_TTS
+            TtsEngineMode.ANDROID_TTS -> TtsEngineMode.SUPERTONIC
+            TtsEngineMode.SUPERTONIC -> TtsEngineMode.GEMINI_TTS
         }
         settingsStore.update { it.copy(engineMode = next) }
     }

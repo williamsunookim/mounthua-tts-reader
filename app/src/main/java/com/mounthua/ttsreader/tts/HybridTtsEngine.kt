@@ -25,6 +25,7 @@ class HybridTtsEngine(
     private val openAiTtsClient: OpenAiTtsClient,
     private val chatGptOAuthManager: ChatGptOAuthManager,
     private val androidTts: AndroidTtsSynthesizer,
+    val local: LocalSpeech,
     val cache: AudioCacheManager
 ) {
     private val prefetchScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -44,15 +45,20 @@ class HybridTtsEngine(
             }
         }
 
-        val deferred = prefetchScope.async {
-            try {
-                performSynthesis(segment, profile, settings, forceRegenerate)
-            } finally {
-                inFlight.remove(requestKey)
-            }
+        if (forceRegenerate) return kotlinx.coroutines.withContext(Dispatchers.IO) {
+            performSynthesis(segment, profile, settings, true)
         }
-        val raced = if (forceRegenerate) null else inFlight.putIfAbsent(requestKey, deferred)
-        return (raced ?: deferred).await()
+        val deferred = prefetchScope.async(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+            performSynthesis(segment, profile, settings, false)
+        }
+        val existing = inFlight.putIfAbsent(requestKey, deferred)
+        if (existing != null) {
+            deferred.cancel()
+            return existing.await()
+        }
+        deferred.invokeOnCompletion { inFlight.remove(requestKey, deferred) }
+        deferred.start()
+        return deferred.await()
     }
 
     fun prefetch(
@@ -84,6 +90,31 @@ class HybridTtsEngine(
         forceRegenerate: Boolean
     ): SynthesisOutcome {
         return when (settings.engineMode) {
+            TtsEngineMode.SUPERTONIC -> {
+                if (useGeminiDrama(segment, settings)) {
+                    try {
+                        val file = geminiTtsClient.synthesizeToWav(
+                            settings.geminiApiKey, settings.ttsModel, segment, profile,
+                            temperature = settings.ttsTemperature,
+                            lockVoiceConsistency = settings.lockVoiceConsistency,
+                            forceRegenerate = forceRegenerate
+                        )
+                        return SynthesisOutcome(file, TtsEngineMode.GEMINI_TTS)
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        // Keep playback local when the optional cloud voice fails.
+                    }
+                }
+                try {
+                    SynthesisOutcome(local.speak(segment, profile, forceRegenerate), TtsEngineMode.SUPERTONIC)
+                } catch (e: Throwable) {
+                    if (e is kotlinx.coroutines.CancellationException ||
+                        (e !is Exception && e !is LinkageError) || !settings.autoFallbackToAndroid) throw e
+                    SynthesisOutcome(androidTts.synthesizeToWav(segment, profile), TtsEngineMode.ANDROID_TTS,
+                        "기기 TTS 전환 · ${e.message?.take(65)}")
+                }
+            }
             TtsEngineMode.GEMINI_TTS -> {
                 if (settings.geminiApiKey.isBlank()) {
                     val file = androidTts.synthesizeToWav(segment, profile)
@@ -171,10 +202,11 @@ class HybridTtsEngine(
         profile: CharacterProfile,
         settings: AppSettings
     ): String {
-        return "${settings.engineMode}|${settings.ttsModel}|${settings.openAiTtsModel}|${settings.lockVoiceConsistency}|${"%.2f".format(settings.ttsTemperature)}|${profile.name}|${profile.geminiVoice}|${profile.openaiVoice}|${profile.voiceSeed}|${profile.androidPitch}|${profile.androidRate}|${segment.chapterId}|${segment.segmentIndex}|${segment.emotion}|${segment.text.hashCode()}"
+        return "${settings.geminiDrama}|${settings.geminiApiKey.isNotBlank()}|${local.install.value.ready}|${settings.engineMode}|${settings.ttsModel}|${settings.openAiTtsModel}|${settings.lockVoiceConsistency}|${"%.2f".format(settings.ttsTemperature)}|${profile.name}|${profile.geminiVoice}|${profile.openaiVoice}|${profile.voiceSeed}|${profile.androidPitch}|${profile.androidRate}|${segment.chapterId}|${segment.segmentIndex}|${segment.emotion}|${segment.text.hashCode()}"
     }
 
     fun release() {
+        local.release()
         androidTts.release()
     }
 }
