@@ -13,9 +13,11 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
+import com.mounthua.ttsreader.auth.ChatGptOAuthManager
 import com.mounthua.ttsreader.data.ChapterContent
 import com.mounthua.ttsreader.data.CharacterProfile
 import com.mounthua.ttsreader.data.DialogueSegment
+import com.mounthua.ttsreader.data.LlmProvider
 import com.mounthua.ttsreader.data.LocalSpeakerHeuristic
 import com.mounthua.ttsreader.data.MountHuaPresets
 import com.mounthua.ttsreader.data.NovelBook
@@ -26,6 +28,7 @@ import com.mounthua.ttsreader.data.SettingsStore
 import com.mounthua.ttsreader.data.TtsEngineMode
 import com.mounthua.ttsreader.tts.GeminiDialogueAnalyzer
 import com.mounthua.ttsreader.tts.HybridTtsEngine
+import com.mounthua.ttsreader.tts.OpenAiDialogueAnalyzer
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -74,7 +77,9 @@ class NovelPlaybackManager(
     private val appContext: Context,
     private val database: NovelDatabase,
     private val settingsStore: SettingsStore,
-    private val dialogueAnalyzer: GeminiDialogueAnalyzer,
+    private val chatGptOAuthManager: ChatGptOAuthManager,
+    private val openAiAnalyzer: OpenAiDialogueAnalyzer,
+    private val geminiAnalyzer: GeminiDialogueAnalyzer,
     private val ttsEngine: HybridTtsEngine
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -276,30 +281,52 @@ class NovelPlaybackManager(
             }
 
             val settings = settingsStore.current
-            if (!chapter.isAnalyzed && settings.autoAnalyzeOnOpen && settings.geminiApiKey.isNotBlank()) {
-                analyzeCurrentChapterWithGemini(resumePlayAfter = autoPlay)
+            val canAutoAnalyze = when (settings.llmProvider) {
+                LlmProvider.CHATGPT_OAUTH ->
+                    settingsStore.currentChatGptSession.isSignedIn || settings.openAiApiKey.isNotBlank()
+                LlmProvider.GEMINI_API ->
+                    settings.geminiApiKey.isNotBlank()
+            }
+            if (!chapter.isAnalyzed && settings.autoAnalyzeOnOpen && canAutoAnalyze) {
+                analyzeCurrentChapter(resumePlayAfter = autoPlay)
             } else if (autoPlay && loadedSegments.isNotEmpty()) {
                 playSegmentAt(clampedIndex, initialPositionMs = positionMs)
             }
         }
     }
 
-    fun analyzeCurrentChapterWithGemini(forceReanalyze: Boolean = false, resumePlayAfter: Boolean = false) {
+    /**
+     * Lazy single-chapter LLM analysis: ONLY the active chapter is analyzed on demand,
+     * then permanently cached in SQLite so 1,000-chapter novels never burn quota upfront.
+     */
+    fun analyzeCurrentChapter(forceReanalyze: Boolean = false, resumePlayAfter: Boolean = false) {
         val current = _state.value
         val chapter = current.chapter ?: return
         val segments = current.segments
         if (segments.isEmpty()) return
 
         val settings = settingsStore.current
-        if (settings.geminiApiKey.isBlank()) {
-            _state.update {
-                it.copy(statusNotice = "설정에서 Gemini API 키를 입력하면 AI 화자·감정 분석을 사용할 수 있습니다.")
-            }
+        if (chapter.isAnalyzed && !forceReanalyze) {
             if (resumePlayAfter) playSegmentAt(current.currentSegmentIndex)
             return
         }
 
-        if (chapter.isAnalyzed && !forceReanalyze) {
+        val providerLabel = if (settings.llmProvider == LlmProvider.CHATGPT_OAUTH) "ChatGPT" else "Gemini"
+
+        if (settings.llmProvider == LlmProvider.GEMINI_API && settings.geminiApiKey.isBlank()) {
+            _state.update {
+                it.copy(statusNotice = "설정에서 Gemini API 키를 입력하거나 ChatGPT로 로그인해 주세요.")
+            }
+            if (resumePlayAfter) playSegmentAt(current.currentSegmentIndex)
+            return
+        }
+        if (settings.llmProvider == LlmProvider.CHATGPT_OAUTH &&
+            !settingsStore.currentChatGptSession.isSignedIn &&
+            settings.openAiApiKey.isBlank()
+        ) {
+            _state.update {
+                it.copy(statusNotice = "설정에서 'ChatGPT로 로그인'을 완료하면 현재 화의 화자·성격을 AI가 분석합니다.")
+            }
             if (resumePlayAfter) playSegmentAt(current.currentSegmentIndex)
             return
         }
@@ -309,24 +336,47 @@ class NovelPlaybackManager(
             _state.update {
                 it.copy(
                     isAnalyzingChapter = true,
-                    analysisProgress = "Gemini가 화자와 성격을 분석 중... (0/${segments.size})",
+                    analysisProgress = "${providerLabel}가 현재 1화만 화자·성격 분석 중... (0/${segments.size})",
                     errorMessage = null
                 )
             }
 
             try {
                 val existingChars = withContext(Dispatchers.IO) { database.getAllCharacters() }
-                val result = dialogueAnalyzer.analyzeChapter(
-                    apiKey = settings.geminiApiKey,
-                    model = settings.analysisModel,
-                    segments = segments,
-                    existingCharacters = existingChars,
-                    onProgress = { done, total ->
-                        _state.update {
-                            it.copy(analysisProgress = "Gemini 화자·감정 분석 중... ($done/$total)")
+                val result = when (settings.llmProvider) {
+                    LlmProvider.CHATGPT_OAUTH -> {
+                        val token = if (settings.openAiApiKey.isNotBlank()) {
+                            settings.openAiApiKey
+                        } else {
+                            chatGptOAuthManager.getValidAccessToken()
                         }
+                        openAiAnalyzer.analyzeChapter(
+                            bearerToken = token,
+                            model = settings.chatGptModel,
+                            segments = segments,
+                            existingCharacters = existingChars,
+                            onProgress = { done, total ->
+                                _state.update {
+                                    it.copy(analysisProgress = "ChatGPT 화자·감정 분석 중... ($done/$total)")
+                                }
+                            }
+                        )
                     }
-                )
+
+                    LlmProvider.GEMINI_API -> {
+                        geminiAnalyzer.analyzeChapter(
+                            apiKey = settings.geminiApiKey,
+                            model = settings.analysisModel,
+                            segments = segments,
+                            existingCharacters = existingChars,
+                            onProgress = { done, total ->
+                                _state.update {
+                                    it.copy(analysisProgress = "Gemini 화자·감정 분석 중... ($done/$total)")
+                                }
+                            }
+                        )
+                    }
+                }
 
                 withContext(Dispatchers.IO) {
                     for (newChar in result.newlyDiscoveredCharacters) {
@@ -339,12 +389,11 @@ class NovelPlaybackManager(
                 val updatedChapter = chapter.copy(isAnalyzed = true)
                 val newNotice = if (result.newlyDiscoveredCharacters.isNotEmpty()) {
                     val names = result.newlyDiscoveredCharacters.joinToString(", ") { it.name }
-                    "AI 화자 분석 완료 · 새 인물 등록: $names"
+                    "$providerLabel 분석 완료 · DB 영구 저장 · 새 인물: $names"
                 } else {
-                    "AI 화자·감정 분석 완료"
+                    "$providerLabel 1화 분석 완료 · DB 영구 저장됨"
                 }
 
-                // Invalidate cached ExoPlayer item if speaker/emotion changed on current line
                 loadedFileKey = ""
                 _state.update {
                     it.copy(
@@ -364,7 +413,7 @@ class NovelPlaybackManager(
                     it.copy(
                         isAnalyzingChapter = false,
                         analysisProgress = "",
-                        errorMessage = "AI 화자 분석 실패 (기본 화자로 재생 가능): ${e.message}"
+                        errorMessage = "$providerLabel 화자 분석 실패 (기본 화자로 재생 가능): ${e.message}"
                     )
                 }
                 if (resumePlayAfter) {
@@ -426,7 +475,7 @@ class NovelPlaybackManager(
         saveProgressNow()
     }
 
-    fun playSegmentAt(index: Int, initialPositionMs: Long = 0L) {
+    fun playSegmentAt(index: Int, initialPositionMs: Long = 0L, forceRegenerate: Boolean = false) {
         val current = _state.value
         val chapter = current.chapter ?: return
         if (index !in current.segments.indices) return
@@ -455,7 +504,12 @@ class NovelPlaybackManager(
         activeLoadJob = scope.launch {
             try {
                 val player = ensureServiceAndPlayer()
-                val outcome = ttsEngine.synthesize(segment, profile, settings)
+                val outcome = ttsEngine.synthesize(
+                    segment = segment,
+                    profile = profile,
+                    settings = settings,
+                    forceRegenerate = forceRegenerate
+                )
 
                 // User may have tapped Pause while synthesis was in progress
                 if (!desiredPlaying || !isActive) {
@@ -663,7 +717,11 @@ class NovelPlaybackManager(
                 player.prepare()
                 player.play()
 
-                val engineLabel = if (outcome.usedEngine == TtsEngineMode.GEMINI_TTS) "Gemini AI" else "기기 TTS"
+                val engineLabel = when (outcome.usedEngine) {
+                    TtsEngineMode.GEMINI_TTS -> "Gemini AI"
+                    TtsEngineMode.OPENAI_TTS -> "OpenAI TTS"
+                    TtsEngineMode.ANDROID_TTS -> "기기 TTS"
+                }
                 onStatus("${profile.name} 미리듣기 재생 중 ($engineLabel)")
             } catch (e: Exception) {
                 isPreviewPlaying = false
@@ -716,7 +774,7 @@ class NovelPlaybackManager(
         val seg = _state.value.segments.getOrNull(segmentIndex)
         val speaker = seg?.speakerName.orEmpty()
         val profile = getCharacterProfile(speaker)
-        return "$chapterId|$segmentIndex|${settings.engineMode}|${settings.ttsModel}|${profile.geminiVoice}|${profile.androidPitch}|${profile.androidRate}|${seg?.emotion}"
+        return "$chapterId|$segmentIndex|${settings.engineMode}|${settings.ttsModel}|${settings.openAiTtsModel}|${settings.lockVoiceConsistency}|${profile.geminiVoice}|${profile.openaiVoice}|${profile.voiceSeed}|${profile.androidPitch}|${profile.androidRate}|${seg?.emotion}"
     }
 
     private fun saveProgressNow() {

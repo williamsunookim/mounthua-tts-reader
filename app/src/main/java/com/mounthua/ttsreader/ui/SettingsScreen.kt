@@ -2,8 +2,10 @@ package com.mounthua.ttsreader.ui
 
 import android.content.Intent
 import android.provider.Settings
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -16,25 +18,24 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.BatteryChargingFull
-import androidx.compose.material.icons.rounded.CleaningServices
-import androidx.compose.material.icons.rounded.Key
-import androidx.compose.material.icons.rounded.RecordVoiceOver
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.automirrored.rounded.Login
+import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -43,12 +44,19 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.mounthua.ttsreader.data.LlmProvider
 import com.mounthua.ttsreader.data.TtsEngineMode
+import com.mounthua.ttsreader.ui.theme.IosHairlineDivider
+import com.mounthua.ttsreader.ui.theme.IosInsetSection
+import com.mounthua.ttsreader.ui.theme.IosLargeTitleHeader
+import com.mounthua.ttsreader.ui.theme.IosSegmentedControl
 import kotlin.math.roundToInt
 
 @Composable
@@ -57,158 +65,341 @@ fun SettingsScreen(
     modifier: Modifier = Modifier
 ) {
     val settings by viewModel.settings.collectAsState()
+    val chatGptSession by viewModel.chatGptSession.collectAsState()
+    val isSigningIn by viewModel.isSigningInChatGpt.collectAsState()
+    val chatGptStatus by viewModel.chatGptStatusMessage.collectAsState()
     val apiTestResult by viewModel.apiTestResult.collectAsState()
     val isTestingApi by viewModel.isTestingApi.collectAsState()
     val cacheSizeBytes by viewModel.cacheSizeBytes.collectAsState()
     val context = LocalContext.current
 
-    var showApiKey by remember { mutableStateOf(false) }
+    var showGeminiKey by remember { mutableStateOf(false) }
+    var showOpenAiKey by remember { mutableStateOf(false) }
+    var showAdvancedOAuth by remember { mutableStateOf(false) }
 
     Column(
         modifier = modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+            .padding(bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
-        Text(
-            text = "설정",
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.Bold
+        IosLargeTitleHeader(
+            title = "설정",
+            subtitle = "ChatGPT 로그인 · 음성 일관성 잠금 · S23 Ultra 최적화"
         )
 
-        // 1. Gemini API Connection
-        Card(
-            shape = RoundedCornerShape(18.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-        ) {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(Icons.Rounded.Key, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                    Text("Gemini API 연결", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                }
-                Text(
-                    text = "Google AI Studio(aistudio.google.com)에서 발급받은 Gemini API 키를 입력하면 화자·성격 분석과 Gemini 연기 TTS를 사용할 수 있습니다.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-
-                OutlinedTextField(
-                    value = settings.geminiApiKey,
-                    onValueChange = { key -> viewModel.updateSettings { it.copy(geminiApiKey = key) } },
-                    label = { Text("Gemini API Key") },
-                    singleLine = true,
-                    visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
-                    trailingIcon = {
-                        IconButton(onClick = { showApiKey = !showApiKey }) {
-                            Icon(
-                                if (showApiKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                                contentDescription = "키 보기 전환"
-                            )
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Button(
-                        onClick = { viewModel.testGeminiConnection() },
-                        enabled = !isTestingApi && settings.geminiApiKey.isNotBlank(),
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        if (isTestingApi) {
-                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                            Spacer(Modifier.width(6.dp))
-                        }
-                        Text("API 연결 테스트")
-                    }
-                    apiTestResult?.let { msg ->
-                        Text(
-                            text = msg,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (msg.startsWith("연결 성공")) {
-                                MaterialTheme.colorScheme.secondary
-                            } else {
-                                MaterialTheme.colorScheme.error
-                            },
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                }
-            }
-        }
-
-        // 2. Hybrid TTS & Gemini Models
-        Card(
-            shape = RoundedCornerShape(18.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        // 1. LLM 화자·성격 분석 엔진 (ChatGPT OAuth vs Gemini API)
+        IosInsetSection(
+            header = "화자 · 성격 분석 LLM (1화 단위 지연 호출)",
+            footer = "1,000화 .txt를 불러와도 AI는 즉시 호출되지 않습니다. 지금 읽는 딱 1화만 분석해 SQLite DB에 영구 저장하며, 다시 열 때는 LLM을 재호출하지 않습니다.",
+            modifier = Modifier.padding(horizontal = 16.dp)
         ) {
             Column(
                 modifier = Modifier.padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Text("음성 합성 & AI 모델", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-
-                Text("기본 TTS 엔진", style = MaterialTheme.typography.labelLarge)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
-                        selected = settings.engineMode == TtsEngineMode.GEMINI_TTS,
-                        onClick = { viewModel.updateSettings { it.copy(engineMode = TtsEngineMode.GEMINI_TTS) } },
-                        label = { Text("Gemini AI 보이스 (고품질)") }
-                    )
-                    FilterChip(
-                        selected = settings.engineMode == TtsEngineMode.ANDROID_TTS,
-                        onClick = { viewModel.updateSettings { it.copy(engineMode = TtsEngineMode.ANDROID_TTS) } },
-                        label = { Text("안드로이드 기기 TTS (무료)") }
-                    )
-                }
-
-                SettingSwitchRow(
-                    title = "오류·한도 초과 시 기기 TTS 자동 전환",
-                    subtitle = "Gemini 요청 한도(429)나 오프라인 상태에서도 재생이 멈추지 않도록 자동 폴백합니다.",
-                    checked = settings.autoFallbackToAndroid,
-                    onCheckedChange = { v -> viewModel.updateSettings { it.copy(autoFallbackToAndroid = v) } }
+                IosSegmentedControl(
+                    options = listOf(
+                        LlmProvider.CHATGPT_OAUTH to "ChatGPT 로그인",
+                        LlmProvider.GEMINI_API to "Gemini API 키"
+                    ),
+                    selected = settings.llmProvider,
+                    onSelect = { provider -> viewModel.updateSettings { it.copy(llmProvider = provider) } }
                 )
 
-                SettingSwitchRow(
-                    title = "화 열 때 자동 AI 화자 분석",
-                    subtitle = "아직 분석되지 않은 화를 열면 자동으로 Gemini가 인물과 감정을 분석합니다.",
-                    checked = settings.autoAnalyzeOnOpen,
-                    onCheckedChange = { v -> viewModel.updateSettings { it.copy(autoAnalyzeOnOpen = v) } }
-                )
+                if (settings.llmProvider == LlmProvider.CHATGPT_OAUTH) {
+                    if (chatGptSession.isSignedIn) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                Icons.Rounded.CheckCircle,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.tertiary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = chatGptSession.userName.ifBlank { "ChatGPT 연결됨" },
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                if (chatGptSession.userEmail.isNotBlank()) {
+                                    Text(
+                                        text = chatGptSession.userEmail,
+                                        fontSize = 12.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            TextButton(onClick = { viewModel.signOutChatGpt() }) {
+                                Icon(Icons.AutoMirrored.Rounded.Logout, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("로그아웃", color = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                    } else {
+                        Button(
+                            onClick = { viewModel.signInWithChatGpt(context) },
+                            enabled = !isSigningIn,
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.onSurface,
+                                contentColor = MaterialTheme.colorScheme.surface
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(46.dp)
+                        ) {
+                            if (isSigningIn) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.surface
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text("브라우저 로그인 대기 중...", fontWeight = FontWeight.SemiBold)
+                            } else {
+                                Icon(Icons.AutoMirrored.Rounded.Login, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("ChatGPT로 로그인 (구독 플랜 사용)", fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                        if (isSigningIn) {
+                            TextButton(
+                                onClick = { viewModel.cancelChatGptSignIn() },
+                                modifier = Modifier.align(Alignment.End)
+                            ) {
+                                Text("로그인 취소")
+                            }
+                        }
+                    }
 
-                Text("화자 분석 모델", style = MaterialTheme.typography.labelLarge)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("gemini-2.5-flash", "gemini-2.5-flash-lite").forEach { model ->
-                        FilterChip(
-                            selected = settings.analysisModel == model,
-                            onClick = { viewModel.updateSettings { it.copy(analysisModel = model) } },
-                            label = { Text(model) }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("gpt-4.1-mini", "gpt-5-mini").forEach { model ->
+                            FilterChip(
+                                selected = settings.chatGptModel == model,
+                                onClick = { viewModel.updateSettings { it.copy(chatGptModel = model) } },
+                                label = { Text(model, fontSize = 12.sp) }
+                            )
+                        }
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        TextButton(
+                            onClick = { viewModel.testChatGptConnection() },
+                            enabled = !isTestingApi && (chatGptSession.isSignedIn || settings.openAiApiKey.isNotBlank()),
+                            contentPadding = PaddingValues(horizontal = 8.dp)
+                        ) {
+                            Text("연결 테스트", fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.secondary)
+                        }
+                        TextButton(
+                            onClick = { showAdvancedOAuth = !showAdvancedOAuth },
+                            contentPadding = PaddingValues(horizontal = 8.dp)
+                        ) {
+                            Text(if (showAdvancedOAuth) "고급 숨기기" else "고급(Client ID / API 키)")
+                        }
+                    }
+
+                    if (showAdvancedOAuth) {
+                        OutlinedTextField(
+                            value = settings.chatGptCustomClientId,
+                            onValueChange = { v -> viewModel.updateSettings { it.copy(chatGptCustomClientId = v) } },
+                            label = { Text("커스텀 OAuth Client ID (선택, oaiapp_...)") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = settings.openAiApiKey,
+                            onValueChange = { v -> viewModel.updateSettings { it.copy(openAiApiKey = v) } },
+                            label = { Text("OpenAI API Key (선택, OAuth 대신 직접 사용)") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            visualTransformation = if (showOpenAiKey) VisualTransformation.None else PasswordVisualTransformation(),
+                            trailingIcon = {
+                                IconButton(onClick = { showOpenAiKey = !showOpenAiKey }) {
+                                    Icon(
+                                        if (showOpenAiKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                        contentDescription = "보기 전환"
+                                    )
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
                         )
                     }
-                }
 
-                Text("Gemini TTS 모델", style = MaterialTheme.typography.labelLarge)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("gemini-2.5-flash-preview-tts", "gemini-2.5-pro-preview-tts").forEach { model ->
-                        FilterChip(
-                            selected = settings.ttsModel == model,
-                            onClick = { viewModel.updateSettings { it.copy(ttsModel = model) } },
-                            label = { Text(model.removePrefix("gemini-2.5-")) }
+                    chatGptStatus?.let { msg ->
+                        Text(
+                            text = msg,
+                            fontSize = 12.sp,
+                            color = if (msg.startsWith("연결") || msg.startsWith("로그인 완료")) {
+                                MaterialTheme.colorScheme.tertiary
+                            } else MaterialTheme.colorScheme.error
                         )
                     }
+                } else {
+                    OutlinedTextField(
+                        value = settings.geminiApiKey,
+                        onValueChange = { key -> viewModel.updateSettings { it.copy(geminiApiKey = key) } },
+                        label = { Text("Gemini API Key (aistudio.google.com)") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        visualTransformation = if (showGeminiKey) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { showGeminiKey = !showGeminiKey }) {
+                                Icon(
+                                    if (showGeminiKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                    contentDescription = "키 보기 전환"
+                                )
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("gemini-2.5-flash", "gemini-2.5-flash-lite").forEach { model ->
+                            FilterChip(
+                                selected = settings.analysisModel == model,
+                                onClick = { viewModel.updateSettings { it.copy(analysisModel = model) } },
+                                label = { Text(model, fontSize = 12.sp) }
+                            )
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(
+                            onClick = { viewModel.testGeminiConnection() },
+                            enabled = !isTestingApi && settings.geminiApiKey.isNotBlank()
+                        ) {
+                            Text("Gemini 연결 테스트", fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.secondary)
+                        }
+                        apiTestResult?.let { msg ->
+                            Text(
+                                text = msg,
+                                fontSize = 12.sp,
+                                color = if (msg.startsWith("연결 성공")) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.error
+                            )
+                        }
+                    }
                 }
+            }
 
-                Text(
-                    text = "미리 생성(Prefetch) 문장 수: ${settings.prefetchCount}문장",
-                    style = MaterialTheme.typography.labelLarge
+            IosHairlineDivider()
+            IosSwitchRow(
+                title = "화 열 때 자동 AI 분석",
+                subtitle = "끄면 낭독실의 [1화 분석] 버튼을 누른 화에만 LLM이 개입합니다.",
+                checked = settings.autoAnalyzeOnOpen,
+                onCheckedChange = { v -> viewModel.updateSettings { it.copy(autoAnalyzeOnOpen = v) } }
+            )
+        }
+
+        // 2. LLM TTS & 음성 일관성 잠금 (Voice Consistency Lock)
+        IosInsetSection(
+            header = "음성 합성 (LLM TTS) 및 음색 일관성 잠금",
+            footer = "LLM TTS는 매번 결과가 조금씩 달라질 수 있어, [음색 일관성 잠금]을 켜면 ① 캐릭터별 고정 seed + ② 낮은 temperature + ③ 불변 성우 규격 카드 + ④ 영구 오디오 볼트 캐시로 1,000화 내내 같은 인물 음색을 최대한 고정합니다.",
+            modifier = Modifier.padding(horizontal = 16.dp)
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                IosSegmentedControl(
+                    options = listOf(
+                        TtsEngineMode.GEMINI_TTS to "Gemini TTS",
+                        TtsEngineMode.OPENAI_TTS to "OpenAI TTS",
+                        TtsEngineMode.ANDROID_TTS to "기기 TTS"
+                    ),
+                    selected = settings.engineMode,
+                    onSelect = { mode -> viewModel.updateSettings { it.copy(engineMode = mode) } }
                 )
+
+                if (settings.engineMode == TtsEngineMode.GEMINI_TTS) {
+                    if (settings.llmProvider == LlmProvider.CHATGPT_OAUTH) {
+                        OutlinedTextField(
+                            value = settings.geminiApiKey,
+                            onValueChange = { key -> viewModel.updateSettings { it.copy(geminiApiKey = key) } },
+                            label = { Text("Gemini TTS용 API Key") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            visualTransformation = if (showGeminiKey) VisualTransformation.None else PasswordVisualTransformation(),
+                            trailingIcon = {
+                                IconButton(onClick = { showGeminiKey = !showGeminiKey }) {
+                                    Icon(
+                                        if (showGeminiKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                        contentDescription = "보기"
+                                    )
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts").forEach { model ->
+                            FilterChip(
+                                selected = settings.ttsModel == model,
+                                onClick = { viewModel.updateSettings { it.copy(ttsModel = model) } },
+                                label = { Text(model.removePrefix("gemini-"), fontSize = 11.sp) }
+                            )
+                        }
+                    }
+                } else if (settings.engineMode == TtsEngineMode.OPENAI_TTS) {
+                    Text(
+                        text = "모델: ${settings.openAiTtsModel} (ChatGPT 로그인 토큰 또는 OpenAI API 키 사용)",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            IosHairlineDivider()
+            IosSwitchRow(
+                title = "음색 일관성 잠금 (고정 Seed + 규격 카드)",
+                subtitle = "켜면 캐릭터별 고정 시드와 저온 디코딩으로 같은 인물 목소리 흔들림을 최소화합니다.",
+                checked = settings.lockVoiceConsistency,
+                onCheckedChange = { v -> viewModel.updateSettings { it.copy(lockVoiceConsistency = v) } }
+            )
+
+            IosHairlineDivider()
+            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("TTS 온도 (Temperature)", fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                    Text(
+                        text = "${"%.2f".format(settings.ttsTemperature)} (${if (settings.ttsTemperature <= 0.25f) "일관성 우선" else "연기 변화 풍부"})",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+                Slider(
+                    value = settings.ttsTemperature,
+                    onValueChange = { v -> viewModel.updateSettings { it.copy(ttsTemperature = v) } },
+                    valueRange = 0.0f..0.8f
+                )
+            }
+
+            IosHairlineDivider()
+            IosSwitchRow(
+                title = "오류·한도 초과 시 기기 TTS 자동 전환",
+                subtitle = "API 한도 초과나 오프라인에서도 재생이 끊기지 않습니다.",
+                checked = settings.autoFallbackToAndroid,
+                onCheckedChange = { v -> viewModel.updateSettings { it.copy(autoFallbackToAndroid = v) } }
+            )
+
+            IosHairlineDivider()
+            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("미리 생성 (Prefetch)", fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                    Text("${settings.prefetchCount}문장", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
                 Slider(
                     value = settings.prefetchCount.toFloat(),
                     onValueChange = { v -> viewModel.updateSettings { it.copy(prefetchCount = v.roundToInt()) } },
@@ -218,123 +409,121 @@ fun SettingsScreen(
             }
         }
 
-        // 3. Galaxy S23 Ultra Background & TTS Optimization
-        Card(
-            shape = RoundedCornerShape(18.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        // 3. 갤럭시 S23 Ultra 최적화
+        IosInsetSection(
+            header = "갤럭시 S23 Ultra 백그라운드 최적화",
+            footer = "배터리 사용량을 '제한 없음'으로 설정하면 화면이 꺼져도 One UI 절전으로 재생이 멈추지 않습니다.",
+            modifier = Modifier.padding(horizontal = 16.dp)
         ) {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Text("갤럭시 S23 Ultra 최적화", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                Text(
-                    text = "화면이 꺼진 상태에서도 One UI 절전으로 재생이 끊기지 않도록 배터리 사용량을 '제한 없음'으로 설정해 두면 더욱 안정적입니다.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
-                        onClick = {
-                            runCatching {
-                                context.startActivity(
-                                    Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
-                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                    }
-                                )
+            IosNavigationRow(
+                title = "배터리 최적화 해제",
+                value = "제한 없음 권장",
+                onClick = {
+                    runCatching {
+                        context.startActivity(
+                            Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                             }
-                        },
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        Icon(Icons.Rounded.BatteryChargingFull, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("배터리 최적화")
-                    }
-
-                    OutlinedButton(
-                        onClick = {
-                            runCatching {
-                                context.startActivity(
-                                    Intent("com.android.settings.TTS_SETTINGS").apply {
-                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                    }
-                                )
-                            }
-                        },
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        Icon(Icons.Rounded.RecordVoiceOver, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("기기 TTS 설정")
-                    }
-                }
-            }
-        }
-
-        // 4. Display & Audio Cache
-        Card(
-            shape = RoundedCornerShape(18.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-        ) {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                SettingSwitchRow(
-                    title = "다크 모드 (AMOLED 추천)",
-                    subtitle = "끄면 따뜻한 한지 톤 라이트 테마로 전환됩니다.",
-                    checked = settings.darkTheme,
-                    onCheckedChange = { v -> viewModel.updateSettings { it.copy(darkTheme = v) } }
-                )
-
-                val cacheMb = cacheSizeBytes / (1024.0 * 1024.0)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column {
-                        Text("생성된 음성 캐시", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-                        Text(
-                            text = "${"%.1f".format(cacheMb)} MB 사용 중 (최대 250 MB 자동 관리)",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    OutlinedButton(
-                        onClick = { viewModel.clearAudioCache() },
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        Icon(Icons.Rounded.CleaningServices, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("비우기")
+                }
+            )
+            IosHairlineDivider()
+            IosNavigationRow(
+                title = "삼성 / 구글 기기 TTS 음성 설정",
+                value = "한국어 음성팩",
+                onClick = {
+                    runCatching {
+                        context.startActivity(
+                            Intent("com.android.settings.TTS_SETTINGS").apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                        )
                     }
+                }
+            )
+        }
+
+        // 4. 화면 및 영구 오디오 볼트 관리
+        IosInsetSection(
+            header = "화면 및 영구 오디오 볼트",
+            footer = "생성된 음성은 영구 볼트(최대 600 MB)에 저장되어 재재생·일시정지 시 100% 동일한 음성이 즉시 재생됩니다.",
+            modifier = Modifier.padding(horizontal = 16.dp)
+        ) {
+            IosSwitchRow(
+                title = "다크 모드 (OLED 순수 블랙)",
+                subtitle = "끄면 iOS 라이트 그룹 테마로 전환됩니다.",
+                checked = settings.darkTheme,
+                onCheckedChange = { v -> viewModel.updateSettings { it.copy(darkTheme = v) } }
+            )
+            IosHairlineDivider()
+            val cacheMb = cacheSizeBytes / (1024.0 * 1024.0)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column {
+                    Text("영구 오디오 볼트 용량", fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                    Text(
+                        text = "${"%.1f".format(cacheMb)} MB / 600 MB",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                TextButton(onClick = { viewModel.clearAudioCache() }) {
+                    Text("볼트 비우기", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.SemiBold)
                 }
             }
         }
-
-        Spacer(Modifier.height(16.dp))
     }
 }
 
 @Composable
-private fun SettingSwitchRow(
+private fun IosSwitchRow(
     title: String,
     subtitle: String,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Column(modifier = Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(title, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+            Text(subtitle, fontSize = 12.sp, lineHeight = 16.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+@Composable
+private fun IosNavigationRow(
+    title: String,
+    value: String,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(title, fontSize = 15.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+        Text(value, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.width(4.dp))
+        Icon(
+            Icons.Rounded.ChevronRight,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+            modifier = Modifier.size(20.dp)
+        )
     }
 }

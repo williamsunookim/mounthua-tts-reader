@@ -47,10 +47,12 @@ object MountHuaPresets {
             ageGroup = CharacterAgeGroup.ADULT,
             personality = "차분하고 몰입감 있는 무협 오디오북 해설자",
             geminiVoice = "Charon",
-            actingPrompt = "차분하고 몰입감 있는 무협 소설 낭독자 톤으로, 장면의 긴장감과 여운을 자연스럽게 살려 읽어주세요.",
+            openaiVoice = "onyx",
+            actingPrompt = "항상 일정한 중저음 남성 오디오북 낭독자. 차분하고 안정적인 속도로 서사를 전달.",
+            voiceSeed = 100001,
             androidPitch = 0.96f,
             androidRate = 1.00f,
-            colorHex = 0xFF9EA7B8,
+            colorHex = 0xFF8E8E93,
             isPreset = true
         ),
         CharacterProfile(
@@ -60,10 +62,12 @@ object MountHuaPresets {
             ageGroup = CharacterAgeGroup.YOUNG,
             personality = "능청스럽고 장난기 많으며 거칠지만, 속에는 천하제일 검존의 노회한 패기와 화산에 대한 깊은 애정이 서린 주인공",
             geminiVoice = "Puck",
-            actingPrompt = "능청스럽고 장난기 넘치며 거침없는 말투지만, 진지하거나 화낼 때는 천하제일 고수의 서늘한 패기가 느껴지는 청년 톤으로 연기하세요.",
+            openaiVoice = "ash",
+            actingPrompt = "항상 일정한 20대 초반 거친 청년 남성 음색. 능청스럽고 경쾌한 리듬에 화산 고수의 패기가 배어나는 톤.",
+            voiceSeed = 104729,
             androidPitch = 1.05f,
             androidRate = 1.08f,
-            colorHex = 0xFFE55378,
+            colorHex = 0xFFFF375F,
             isPreset = true
         ),
         CharacterProfile(
@@ -73,10 +77,12 @@ object MountHuaPresets {
             ageGroup = CharacterAgeGroup.ADULT,
             personality = "품위 있고 진중한 화산의 대사형(사숙), 책임감이 강하지만 청명의 기행에 종종 당황한다",
             geminiVoice = "Orus",
-            actingPrompt = "차분하고 위엄 있으며 품격 있는 정파 무인 사형의 톤으로, 흔들림 없이 또렷하게 연기하세요.",
+            openaiVoice = "echo",
+            actingPrompt = "항상 일정한 20대 중반 단정한 중저음 남성 사형 음색. 또렷하고 품격 있는 발음 유지.",
+            voiceSeed = 209311,
             androidPitch = 0.90f,
             androidRate = 0.97f,
-            colorHex = 0xFF5B9BD5,
+            colorHex = 0xFF0A84FF,
             isPreset = true
         ),
         CharacterProfile(
@@ -86,10 +92,12 @@ object MountHuaPresets {
             ageGroup = CharacterAgeGroup.YOUNG,
             personality = "말수가 적고 차갑고 건조하며 감정 표현이 절제되어 있지만 검과 화산에 진심인 냉미녀 검사",
             geminiVoice = "Kore",
-            actingPrompt = "감정 기복이 거의 없이 차갑고 건조하며 짧고 단호하게 끊어 말하는 여성 검사 톤으로 연기하세요.",
+            openaiVoice = "sage",
+            actingPrompt = "항상 일정한 차갑고 건조한 20대 초반 여성 검사 음색. 감정 기복을 최소화하고 짧고 단호하게 발화.",
+            voiceSeed = 314159,
             androidPitch = 1.14f,
             androidRate = 0.93f,
-            colorHex = 0xFFC57BFF,
+            colorHex = 0xFFBF5AF2,
             isPreset = true
         ),
         CharacterProfile(
@@ -99,10 +107,12 @@ object MountHuaPresets {
             ageGroup = CharacterAgeGroup.YOUNG,
             personality = "성실하고 착하며 동생들을 챙기느라 늘 걱정이 많은 화산의 청자배 대사형",
             geminiVoice = "Achird",
-            actingPrompt = "성실하고 다정하며 약간 걱정 섞인 듯한 진심 어린 청년 사형 톤으로 연기하세요.",
+            openaiVoice = "verse",
+            actingPrompt = "항상 일정한 다정하고 성실한 20대 초반 청년 남성 음색. 진중하고 따뜻한 말투 유지.",
+            voiceSeed = 412903,
             androidPitch = 1.00f,
             androidRate = 1.00f,
-            colorHex = 0xFF56B881,
+            colorHex = 0xFF30D158,
             isPreset = true
         ),
         CharacterProfile(
@@ -112,10 +122,12 @@ object MountHuaPresets {
             ageGroup = CharacterAgeGroup.YOUNG,
             personality = "호쾌하고 다혈질이며 감정 표현이 크고 시끌벅적한 열혈 청년 제자",
             geminiVoice = "Fenrir",
-            actingPrompt = "호쾌하고 기운 넘치며 감정이 바로 드러나는 다혈질 청년 무인 톤으로 생동감 있게 연기하세요.",
+            openaiVoice = "ballad",
+            actingPrompt = "항상 일정한 힘차고 호쾌한 열혈 청년 남성 음색. 에너지 넘치고 빠릿한 템포 유지.",
+            voiceSeed = 523711,
             androidPitch = 1.07f,
             androidRate = 1.11f,
-            colorHex = 0xFFF2994A,
+            colorHex = 0xFFFF9F0A,
             isPreset = true
         ),
         CharacterProfile(
@@ -125,10 +137,12 @@ object MountHuaPresets {
             ageGroup = CharacterAgeGroup.ELDER,
             personality = "인자하고 따뜻하며 제자들을 깊이 아끼는 온후한 노년 장문인",
             geminiVoice = "Enceladus",
-            actingPrompt = "온화하고 인자하며 세월의 연륜과 깊이가 느껴지는 따뜻한 노인 장문인 톤으로 차분하게 연기하세요.",
+            openaiVoice = "onyx",
+            actingPrompt = "항상 일정한 60대 온후하고 깊이 있는 저음 노인 장문인 음색. 느긋하고 인자한 어조 유지.",
+            voiceSeed = 639127,
             androidPitch = 0.77f,
             androidRate = 0.89f,
-            colorHex = 0xFFD9B26F,
+            colorHex = 0xFFFFD60A,
             isPreset = true
         ),
         CharacterProfile(
@@ -138,10 +152,12 @@ object MountHuaPresets {
             ageGroup = CharacterAgeGroup.ELDER,
             personality = "재정 관리에 철저하고 약삭빠르지만 청명을 유독 아끼는 유쾌한 장로",
             geminiVoice = "Umbriel",
-            actingPrompt = "여유롭고 재치 있으며 속내가 빤히 보이듯 유쾌한 노장로 톤으로 연기하세요.",
+            openaiVoice = "ash",
+            actingPrompt = "항상 일정한 유쾌하고 능글맞은 노장로 음색. 경쾌하고 재치 있는 억양 유지.",
+            voiceSeed = 741853,
             androidPitch = 0.84f,
             androidRate = 1.03f,
-            colorHex = 0xFFE2B93B,
+            colorHex = 0xFFE5B84B,
             isPreset = true
         ),
         CharacterProfile(
@@ -151,10 +167,12 @@ object MountHuaPresets {
             ageGroup = CharacterAgeGroup.ELDER,
             personality = "원칙을 중시하고 엄격하지만 화산을 아끼는 강직한 장로",
             geminiVoice = "Algenib",
-            actingPrompt = "엄격하고 묵직하며 원칙을 중시하는 노장로의 단단한 톤으로 연기하세요.",
+            openaiVoice = "onyx",
+            actingPrompt = "항상 일정한 엄격하고 묵직한 노장로 음색. 강직하고 절제된 톤 유지.",
+            voiceSeed = 852319,
             androidPitch = 0.79f,
             androidRate = 0.93f,
-            colorHex = 0xFFA68A64,
+            colorHex = 0xFFAC8E68,
             isPreset = true
         ),
         CharacterProfile(
@@ -164,10 +182,12 @@ object MountHuaPresets {
             ageGroup = CharacterAgeGroup.YOUNG,
             personality = "발랄하고 당차며 사천당가 출신다운 똑 부러진 기개가 있는 소녀 제자",
             geminiVoice = "Leda",
-            actingPrompt = "밝고 발랄하며 당찬 기개가 묻어나는 젊은 여성 톤으로 경쾌하게 연기하세요.",
+            openaiVoice = "coral",
+            actingPrompt = "항상 일정한 밝고 당찬 10대 후반~20대 초반 여성 음색. 경쾌하고 또렷한 발음 유지.",
+            voiceSeed = 918273,
             androidPitch = 1.24f,
             androidRate = 1.06f,
-            colorHex = 0xFF4ECDC4,
+            colorHex = 0xFF64D2FF,
             isPreset = true
         ),
         CharacterProfile(
@@ -177,10 +197,12 @@ object MountHuaPresets {
             ageGroup = CharacterAgeGroup.YOUNG,
             personality = "순수하고 예의 바르며 소림 출신다운 맑고 정중한 젊은 승려",
             geminiVoice = "Zephyr",
-            actingPrompt = "맑고 순수하며 공손하고 정중한 젊은 승려 톤으로 부드럽게 연기하세요.",
+            openaiVoice = "alloy",
+            actingPrompt = "항상 일정한 맑고 순수한 젊은 승려 음색. 공손하고 부드러운 어조 유지.",
+            voiceSeed = 961241,
             androidPitch = 1.08f,
             androidRate = 0.94f,
-            colorHex = 0xFF9AD1D4,
+            colorHex = 0xFF5AC8FA,
             isPreset = true
         ),
         CharacterProfile(
@@ -190,10 +212,12 @@ object MountHuaPresets {
             ageGroup = CharacterAgeGroup.ADULT,
             personality = "냉철하고 압도적인 위엄을 지닌 사천당가의 가주",
             geminiVoice = "Sadaltager",
-            actingPrompt = "낮고 냉철하며 가주로서의 압도적인 무게감이 실린 톤으로 연기하세요.",
+            openaiVoice = "onyx",
+            actingPrompt = "항상 일정한 낮고 냉철한 중년 가주 음색. 압도적 위엄과 느린 호흡 유지.",
+            voiceSeed = 982451,
             androidPitch = 0.80f,
             androidRate = 0.92f,
-            colorHex = 0xFF3E8E7E,
+            colorHex = 0xFF32ADE6,
             isPreset = true
         ),
         CharacterProfile(
@@ -203,10 +227,12 @@ object MountHuaPresets {
             ageGroup = CharacterAgeGroup.ADULT,
             personality = "능글맞고 영리하며 병약해 보이지만 치밀한 계략을 품은 녹림왕",
             geminiVoice = "Zubenelgenubi",
-            actingPrompt = "느긋하고 능글맞으며 영리한 책사 같은 여유로운 남성 톤으로 연기하세요.",
+            openaiVoice = "verse",
+            actingPrompt = "항상 일정한 여유롭고 영리한 책사 남성 음색. 느긋하고 능글맞은 말투 유지.",
+            voiceSeed = 774123,
             androidPitch = 0.95f,
             androidRate = 1.01f,
-            colorHex = 0xFF7CB342,
+            colorHex = 0xFF34C759,
             isPreset = true
         ),
         CharacterProfile(
@@ -216,10 +242,12 @@ object MountHuaPresets {
             ageGroup = CharacterAgeGroup.ADULT,
             personality = "화려하고 나른하지만 서늘한 광기와 압도적 카리스마를 풍기는 만인방주",
             geminiVoice = "Gacrux",
-            actingPrompt = "나른하고 느릿하지만 소름 돋는 광기와 압도적인 카리스마가 깔린 서늘한 톤으로 연기하세요.",
+            openaiVoice = "echo",
+            actingPrompt = "항상 일정한 나른하고 서늘한 저음 남성 음색. 느릿하면서도 소름 돋는 광기 유지.",
+            voiceSeed = 666109,
             androidPitch = 0.86f,
             androidRate = 0.90f,
-            colorHex = 0xFFEF5350,
+            colorHex = 0xFFFF453A,
             isPreset = true
         ),
         CharacterProfile(
@@ -229,10 +257,12 @@ object MountHuaPresets {
             ageGroup = CharacterAgeGroup.ADULT,
             personality = "차분하고 이성적이며 행정과 실무에 능한 백자배 제자",
             geminiVoice = "Rasalgethi",
-            actingPrompt = "이성적이고 침착하며 차분하게 조리 있게 말하는 남성 톤으로 연기하세요.",
+            openaiVoice = "echo",
+            actingPrompt = "항상 일정한 차분하고 이성적인 청년 남성 음색. 조리 있고 안정적인 어조 유지.",
+            voiceSeed = 515239,
             androidPitch = 0.94f,
             androidRate = 0.99f,
-            colorHex = 0xFF7986CB,
+            colorHex = 0xFF5E5CE6,
             isPreset = true
         ),
         CharacterProfile(
@@ -242,10 +272,12 @@ object MountHuaPresets {
             ageGroup = CharacterAgeGroup.ADULT,
             personality = "일반 남성 단역 인물",
             geminiVoice = "Schedar",
-            actingPrompt = "자연스럽고 담백한 일반 남성 목소리로 상황에 맞게 연기하세요.",
+            openaiVoice = "alloy",
+            actingPrompt = "담백하고 자연스러운 일반 성인 남성 음색.",
+            voiceSeed = 111223,
             androidPitch = 0.95f,
             androidRate = 1.00f,
-            colorHex = 0xFF8D99AE,
+            colorHex = 0xFF8E8E93,
             isPreset = true
         ),
         CharacterProfile(
@@ -255,10 +287,12 @@ object MountHuaPresets {
             ageGroup = CharacterAgeGroup.ADULT,
             personality = "일반 여성 단역 인물",
             geminiVoice = "Aoede",
-            actingPrompt = "자연스럽고 또렷한 일반 여성 목소리로 상황에 맞게 연기하세요.",
+            openaiVoice = "nova",
+            actingPrompt = "자연스럽고 또렷한 일반 성인 여성 음색.",
+            voiceSeed = 222337,
             androidPitch = 1.18f,
             androidRate = 1.00f,
-            colorHex = 0xFFF48FB1,
+            colorHex = 0xFFFF6482,
             isPreset = true
         ),
         CharacterProfile(
@@ -268,10 +302,12 @@ object MountHuaPresets {
             ageGroup = CharacterAgeGroup.ELDER,
             personality = "일반 노년 단역 인물",
             geminiVoice = "Algenib",
-            actingPrompt = "연륜이 느껴지는 차분하고 묵직한 노인 목소리로 연기하세요.",
+            openaiVoice = "onyx",
+            actingPrompt = "연륜이 느껴지는 차분하고 묵직한 노인 음색.",
+            voiceSeed = 333449,
             androidPitch = 0.80f,
             androidRate = 0.91f,
-            colorHex = 0xFFB0A18F,
+            colorHex = 0xFFAEAEB2,
             isPreset = true
         )
     )
@@ -328,8 +364,16 @@ object MountHuaPresets {
             }
         }
 
-        val actingPrompt = "${cleanPersonality}의 성격과 분위기가 드러나도록 한국어 대사를 자연스럽게 연기하세요."
+        val actingPrompt = "항상 일정한 ${cleanPersonality}의 음색과 어조를 유지하세요."
         val color = dynamicColors[hash % dynamicColors.size]
+        val openAiVoice = when {
+            gender == CharacterGender.FEMALE && ageGroup == CharacterAgeGroup.YOUNG -> listOf("coral", "shimmer", "nova")[hash % 3]
+            gender == CharacterGender.FEMALE -> listOf("sage", "nova", "alloy")[hash % 3]
+            ageGroup == CharacterAgeGroup.ELDER -> "onyx"
+            ageGroup == CharacterAgeGroup.YOUNG -> listOf("ash", "ballad", "verse")[hash % 3]
+            else -> listOf("echo", "onyx", "alloy", "ash")[hash % 4]
+        }
+        val deterministicSeed = 100000 + (hash % 899999)
 
         return CharacterProfile(
             name = name,
@@ -338,7 +382,9 @@ object MountHuaPresets {
             ageGroup = ageGroup,
             personality = cleanPersonality,
             geminiVoice = chosenVoice,
+            openaiVoice = openAiVoice,
             actingPrompt = actingPrompt,
+            voiceSeed = deterministicSeed,
             androidPitch = pitch,
             androidRate = rate,
             colorHex = color,

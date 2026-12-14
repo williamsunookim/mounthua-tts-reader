@@ -19,8 +19,14 @@ enum class CharacterAgeGroup {
     UNKNOWN
 }
 
+enum class LlmProvider {
+    CHATGPT_OAUTH,
+    GEMINI_API
+}
+
 enum class TtsEngineMode {
     GEMINI_TTS,
+    OPENAI_TTS,
     ANDROID_TTS
 }
 
@@ -71,10 +77,12 @@ data class CharacterProfile(
     val ageGroup: CharacterAgeGroup = CharacterAgeGroup.ADULT,
     val personality: String = "",
     val geminiVoice: String = "Charon",
+    val openaiVoice: String = "onyx",
     val actingPrompt: String = "",
+    val voiceSeed: Int = 100001,
     val androidPitch: Float = 1.0f,
     val androidRate: Float = 1.0f,
-    val colorHex: Long = 0xFF9E9E9E,
+    val colorHex: Long = 0xFF8E8E93,
     val isPreset: Boolean = false
 )
 
@@ -85,12 +93,32 @@ data class GeminiVoiceInfo(
     val descriptionKo: String
 )
 
+data class ChatGptAuthSession(
+    val accessToken: String = "",
+    val refreshToken: String = "",
+    val expiresAtEpochSec: Long = 0L,
+    val clientId: String = "",
+    val userEmail: String = "",
+    val userName: String = "",
+    val hostId: String = ""
+) {
+    val isSignedIn: Boolean get() = accessToken.isNotBlank()
+    val isExpired: Boolean get() = expiresAtEpochSec > 0L && (System.currentTimeMillis() / 1000L) >= (expiresAtEpochSec - 60L)
+}
+
 data class AppSettings(
+    val llmProvider: LlmProvider = LlmProvider.CHATGPT_OAUTH,
+    val chatGptModel: String = "gpt-4.1-mini",
+    val chatGptCustomClientId: String = "",
+    val openAiApiKey: String = "",
     val geminiApiKey: String = "",
     val engineMode: TtsEngineMode = TtsEngineMode.GEMINI_TTS,
     val autoFallbackToAndroid: Boolean = true,
     val analysisModel: String = "gemini-2.5-flash",
-    val ttsModel: String = "gemini-2.5-flash-preview-tts",
+    val ttsModel: String = "gemini-3.8-flash-tts",
+    val openAiTtsModel: String = "gpt-4o-mini-tts",
+    val ttsTemperature: Float = 0.15f,
+    val lockVoiceConsistency: Boolean = true,
     val playbackSpeed: Float = 1.0f,
     val prefetchCount: Int = 2,
     val autoAnalyzeOnOpen: Boolean = true,

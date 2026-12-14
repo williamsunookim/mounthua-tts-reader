@@ -1,6 +1,7 @@
 package com.mounthua.ttsreader.ui
 
 import android.app.Application
+import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
@@ -9,6 +10,8 @@ import com.mounthua.ttsreader.MountHuaApp
 import com.mounthua.ttsreader.data.AppSettings
 import com.mounthua.ttsreader.data.ChapterSummary
 import com.mounthua.ttsreader.data.CharacterProfile
+import com.mounthua.ttsreader.data.ChatGptAuthSession
+import com.mounthua.ttsreader.data.LlmProvider
 import com.mounthua.ttsreader.data.NovelBook
 import com.mounthua.ttsreader.data.NovelTextParser
 import com.mounthua.ttsreader.data.ParsedChapter
@@ -26,7 +29,7 @@ import kotlinx.coroutines.withContext
 
 enum class MainTab(val label: String) {
     LIBRARY("서재"),
-    READER("낭독실"),
+    READER("지금 낭독"),
     CHARACTERS("인물"),
     SETTINGS("설정")
 }
@@ -46,6 +49,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val playbackManager = app.playbackManager
 
     val settings: StateFlow<AppSettings> = settingsStore.settings
+    val chatGptSession: StateFlow<ChatGptAuthSession> = settingsStore.chatGptSession
     val playbackState: StateFlow<PlaybackUiState> = playbackManager.state
     val charactersMap: StateFlow<Map<String, CharacterProfile>> = playbackManager.characters
 
@@ -60,6 +64,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _isTestingApi = MutableStateFlow(false)
     val isTestingApi: StateFlow<Boolean> = _isTestingApi.asStateFlow()
+
+    private val _isSigningInChatGpt = MutableStateFlow(false)
+    val isSigningInChatGpt: StateFlow<Boolean> = _isSigningInChatGpt.asStateFlow()
+
+    private val _chatGptStatusMessage = MutableStateFlow<String?>(null)
+    val chatGptStatusMessage: StateFlow<String?> = _chatGptStatusMessage.asStateFlow()
 
     private val _cacheSizeBytes = MutableStateFlow(0L)
     val cacheSizeBytes: StateFlow<Long> = _cacheSizeBytes.asStateFlow()
@@ -99,7 +109,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (_libraryState.value.isImporting) return
         viewModelScope.launch {
             _libraryState.update {
-                it.copy(isImporting = true, importStatus = "파일 인코딩 분석 및 화 분할 중...")
+                it.copy(isImporting = true, importStatus = "인코딩 분석 및 화 분할 중 (LLM 호출 0회)...")
             }
             try {
                 val displayName = resolveDisplayName(uri)
@@ -231,6 +241,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun regenerateSegmentAudio(segmentIndex: Int) {
+        playbackManager.playSegmentAt(segmentIndex, initialPositionMs = 0L, forceRegenerate = true)
+    }
+
     fun saveCharacter(profile: CharacterProfile) {
         viewModelScope.launch {
             withContext(Dispatchers.IO) { db.upsertCharacter(profile) }
@@ -255,17 +269,69 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         settingsStore.update(transform)
     }
 
-    fun toggleEngineQuick() {
-        val next = if (settings.value.engineMode == TtsEngineMode.GEMINI_TTS) {
-            TtsEngineMode.ANDROID_TTS
-        } else {
-            TtsEngineMode.GEMINI_TTS
+    fun cycleEngineQuick() {
+        val next = when (settings.value.engineMode) {
+            TtsEngineMode.GEMINI_TTS -> TtsEngineMode.OPENAI_TTS
+            TtsEngineMode.OPENAI_TTS -> TtsEngineMode.ANDROID_TTS
+            TtsEngineMode.ANDROID_TTS -> TtsEngineMode.GEMINI_TTS
         }
         settingsStore.update { it.copy(engineMode = next) }
     }
 
     fun setSleepTimer(option: SleepTimerOption) {
         playbackManager.setSleepTimer(option)
+    }
+
+    fun signInWithChatGpt(activityContext: Context) {
+        if (_isSigningInChatGpt.value) return
+        viewModelScope.launch {
+            _isSigningInChatGpt.value = true
+            _chatGptStatusMessage.value = "브라우저에서 ChatGPT 로그인을 완료해 주세요..."
+            val result = app.chatGptOAuthManager.signIn(activityContext)
+            _chatGptStatusMessage.value = result.fold(
+                onSuccess = { session ->
+                    settingsStore.update { it.copy(llmProvider = LlmProvider.CHATGPT_OAUTH) }
+                    val label = session.userEmail.ifBlank { session.userName.ifBlank { "ChatGPT 계정" } }
+                    "연결 완료: $label"
+                },
+                onFailure = { "로그인 실패: ${it.message}" }
+            )
+            _isSigningInChatGpt.value = false
+        }
+    }
+
+    fun cancelChatGptSignIn() {
+        app.chatGptOAuthManager.cancelPendingSignIn()
+        _isSigningInChatGpt.value = false
+        _chatGptStatusMessage.value = "로그인이 취소되었습니다."
+    }
+
+    fun signOutChatGpt() {
+        app.chatGptOAuthManager.signOut()
+        _chatGptStatusMessage.value = "ChatGPT 로그아웃 완료"
+    }
+
+    fun testChatGptConnection() {
+        val current = settings.value
+        viewModelScope.launch {
+            _isTestingApi.value = true
+            _chatGptStatusMessage.value = null
+            try {
+                val token = if (current.openAiApiKey.isNotBlank()) {
+                    current.openAiApiKey
+                } else {
+                    app.chatGptOAuthManager.getValidAccessToken()
+                }
+                val result = app.openAiDialogueAnalyzer.testConnection(token, current.chatGptModel)
+                _chatGptStatusMessage.value = result.fold(
+                    onSuccess = { "연결 성공: $it" },
+                    onFailure = { "연결 실패: ${it.message}" }
+                )
+            } catch (e: Exception) {
+                _chatGptStatusMessage.value = "연결 실패: ${e.message}"
+            }
+            _isTestingApi.value = false
+        }
     }
 
     fun testGeminiConnection() {

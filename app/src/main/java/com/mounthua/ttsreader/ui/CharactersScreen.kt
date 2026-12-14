@@ -1,6 +1,7 @@
 package com.mounthua.ttsreader.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,19 +15,16 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
@@ -55,10 +53,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.mounthua.ttsreader.data.CharacterAgeGroup
 import com.mounthua.ttsreader.data.CharacterGender
 import com.mounthua.ttsreader.data.CharacterProfile
 import com.mounthua.ttsreader.data.MountHuaPresets
+import com.mounthua.ttsreader.tts.OpenAiTtsClient
+import com.mounthua.ttsreader.ui.theme.IosHairlineDivider
+import com.mounthua.ttsreader.ui.theme.IosLargeTitleHeader
 
 @Composable
 fun CharactersScreen(
@@ -87,77 +89,93 @@ fun CharactersScreen(
             )
     }
 
-    Column(modifier = modifier.fillMaxSize()) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = "인물별 보이스 (${charactersMap.size}명)",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold
-                )
-                Button(
-                    onClick = {
-                        isCreatingNew = true
-                        editingProfile = MountHuaPresets.createProfileForNewCharacter(
-                            name = "",
-                            gender = CharacterGender.MALE,
-                            ageGroup = CharacterAgeGroup.ADULT,
-                            personality = "",
-                            existingProfiles = charactersMap.values
+    LazyColumn(
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(bottom = 24.dp)
+    ) {
+        item {
+            IosLargeTitleHeader(
+                title = "인물 보이스",
+                subtitle = "인물별 고정 시드(seed)와 성우 규격 카드로 음색 일관성 유지",
+                trailing = {
+                    Surface(
+                        onClick = {
+                            isCreatingNew = true
+                            editingProfile = MountHuaPresets.createProfileForNewCharacter(
+                                name = "",
+                                gender = CharacterGender.MALE,
+                                ageGroup = CharacterAgeGroup.ADULT,
+                                personality = "",
+                                existingProfiles = charactersMap.values
+                            )
+                        },
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.primary
+                    ) {
+                        Icon(
+                            Icons.Rounded.Add,
+                            contentDescription = "인물 추가",
+                            tint = Color.White,
+                            modifier = Modifier
+                                .padding(8.dp)
+                                .size(20.dp)
                         )
-                    },
-                    shape = RoundedCornerShape(12.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                ) {
-                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("인물 추가")
+                    }
                 }
-            }
+            )
+        }
 
+        item {
             OutlinedTextField(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
-                placeholder = { Text("인물 이름 또는 성격 검색 (예: 청명, 차갑)") },
+                placeholder = { Text("이름 또는 성격 검색 (예: 청명, 차갑)") },
                 singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp)
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
             )
+        }
 
-            previewStatus?.let { status ->
+        previewStatus?.let { status ->
+            item {
                 Text(
                     text = status,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.secondary
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.secondary,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp)
                 )
             }
         }
 
-        LazyColumn(
-            modifier = Modifier.weight(1f),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            items(sortedList, key = { it.name }) { profile ->
-                CharacterCard(
-                    profile = profile,
-                    onPreview = { viewModel.previewCharacter(profile) },
-                    onEdit = {
-                        isCreatingNew = false
-                        editingProfile = profile
+        item { Spacer(Modifier.height(8.dp)) }
+
+        // iOS Contacts style inset grouped list
+        item {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surface,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+            ) {
+                Column {
+                    sortedList.forEachIndexed { idx, profile ->
+                        IosCharacterRow(
+                            profile = profile,
+                            onPreview = { viewModel.previewCharacter(profile) },
+                            onEdit = {
+                                isCreatingNew = false
+                                editingProfile = profile
+                            }
+                        )
+                        if (idx < sortedList.lastIndex) {
+                            IosHairlineDivider(insetStart = true)
+                        }
                     }
-                )
+                }
             }
-            item { Spacer(Modifier.height(16.dp)) }
         }
     }
 
@@ -182,7 +200,7 @@ fun CharactersScreen(
 }
 
 @Composable
-private fun CharacterCard(
+private fun IosCharacterRow(
     profile: CharacterProfile,
     onPreview: () -> Unit,
     onEdit: () -> Unit
@@ -192,86 +210,76 @@ private fun CharacterCard(
         MountHuaPresets.geminiVoices.firstOrNull { it.name == profile.geminiVoice }
     }
 
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onEdit)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Row(
+        Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                .size(42.dp)
+                .clip(CircleShape)
+                .background(accent.copy(alpha = 0.2f)),
+            contentAlignment = Alignment.Center
         ) {
-            Box(
-                modifier = Modifier
-                    .size(44.dp)
-                    .clip(CircleShape)
-                    .background(accent.copy(alpha = 0.22f)),
-                contentAlignment = Alignment.Center
+            Text(
+                text = profile.name.take(1),
+                fontSize = 17.sp,
+                fontWeight = FontWeight.Bold,
+                color = accent
+            )
+        }
+
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Text(
-                    text = profile.name.take(1),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = accent
-                )
-            }
-
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Text(
-                        text = profile.name,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = accent.copy(alpha = 0.16f)
-                    ) {
-                        Text(
-                            text = "${profile.geminiVoice}${voiceInfo?.let { " · ${it.traitKo}" } ?: ""}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = accent,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                        )
-                    }
-                }
-                Text(
-                    text = profile.personality.ifBlank { "성격 설명 없음" },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
+                    text = profile.name,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface
                 )
                 Text(
-                    text = "기기 TTS: 피치 ${"%.2f".format(profile.androidPitch)} · 속도 ${"%.2f".format(profile.androidRate)}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
+                    text = "${profile.geminiVoice}${voiceInfo?.let { " · ${it.traitKo}" } ?: ""}",
+                    fontSize = 12.sp,
+                    color = accent,
+                    fontWeight = FontWeight.Medium
                 )
             }
-
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                IconButton(onClick = onPreview) {
-                    Icon(
-                        Icons.AutoMirrored.Rounded.VolumeUp,
-                        contentDescription = "미리듣기",
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                }
-                IconButton(onClick = onEdit) {
-                    Icon(
-                        Icons.Rounded.Edit,
-                        contentDescription = "편집",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
+            Text(
+                text = profile.personality.ifBlank { "성격 설명 없음" },
+                fontSize = 13.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = "OpenAI: ${profile.openaiVoice} · 시드 #${profile.voiceSeed} · 기기 피치 ${"%.2f".format(profile.androidPitch)}",
+                fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
+            )
         }
+
+        IconButton(onClick = onPreview, modifier = Modifier.size(36.dp)) {
+            Icon(
+                Icons.AutoMirrored.Rounded.VolumeUp,
+                contentDescription = "미리듣기",
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+
+        Icon(
+            Icons.Rounded.ChevronRight,
+            contentDescription = "편집",
+            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+            modifier = Modifier.size(20.dp)
+        )
     }
 }
 
@@ -290,9 +298,12 @@ private fun CharacterEditDialog(
     var personality by remember { mutableStateOf(initial.personality) }
     var actingPrompt by remember { mutableStateOf(initial.actingPrompt) }
     var geminiVoice by remember { mutableStateOf(initial.geminiVoice) }
+    var openaiVoice by remember { mutableStateOf(initial.openaiVoice) }
+    var voiceSeedText by remember { mutableStateOf(initial.voiceSeed.toString()) }
     var pitch by remember { mutableFloatStateOf(initial.androidPitch) }
     var rate by remember { mutableFloatStateOf(initial.androidRate) }
-    var voiceDropdownExpanded by remember { mutableStateOf(false) }
+    var geminiDropdown by remember { mutableStateOf(false) }
+    var openaiDropdown by remember { mutableStateOf(false) }
 
     fun buildDraft(): CharacterProfile = initial.copy(
         name = name.trim(),
@@ -300,13 +311,15 @@ private fun CharacterEditDialog(
         personality = personality.trim(),
         actingPrompt = actingPrompt.trim(),
         geminiVoice = geminiVoice,
+        openaiVoice = openaiVoice,
+        voiceSeed = voiceSeedText.toIntOrNull() ?: initial.voiceSeed,
         androidPitch = pitch,
         androidRate = rate
     )
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (isNew) "새 인물 보이스 추가" else "${initial.name} 보이스 설정") },
+        title = { Text(if (isNew) "새 인물 보이스" else "${initial.name} 보이스 설정", fontWeight = FontWeight.Bold) },
         text = {
             Column(
                 modifier = Modifier
@@ -339,8 +352,8 @@ private fun CharacterEditDialog(
                 }
 
                 ExposedDropdownMenuBox(
-                    expanded = voiceDropdownExpanded,
-                    onExpandedChange = { voiceDropdownExpanded = it }
+                    expanded = geminiDropdown,
+                    onExpandedChange = { geminiDropdown = it }
                 ) {
                     val selectedInfo = MountHuaPresets.geminiVoices.firstOrNull { it.name == geminiVoice }
                     OutlinedTextField(
@@ -348,14 +361,14 @@ private fun CharacterEditDialog(
                         onValueChange = {},
                         readOnly = true,
                         label = { Text("Gemini AI 보이스 (30종)") },
-                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = voiceDropdownExpanded) },
+                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = geminiDropdown) },
                         modifier = Modifier
                             .fillMaxWidth()
                             .menuAnchor(MenuAnchorType.PrimaryNotEditable)
                     )
                     ExposedDropdownMenu(
-                        expanded = voiceDropdownExpanded,
-                        onDismissRequest = { voiceDropdownExpanded = false }
+                        expanded = geminiDropdown,
+                        onDismissRequest = { geminiDropdown = false }
                     ) {
                         MountHuaPresets.geminiVoices.forEach { info ->
                             DropdownMenuItem(
@@ -364,14 +377,45 @@ private fun CharacterEditDialog(
                                         Text("${info.name} · ${info.traitKo}", fontWeight = FontWeight.SemiBold)
                                         Text(
                                             info.descriptionKo,
-                                            style = MaterialTheme.typography.labelSmall,
+                                            fontSize = 11.sp,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
                                 },
                                 onClick = {
                                     geminiVoice = info.name
-                                    voiceDropdownExpanded = false
+                                    geminiDropdown = false
+                                }
+                            )
+                        }
+                    }
+                }
+
+                ExposedDropdownMenuBox(
+                    expanded = openaiDropdown,
+                    onExpandedChange = { openaiDropdown = it }
+                ) {
+                    val selectedDesc = OpenAiTtsClient.openAiVoices.firstOrNull { it.first == openaiVoice }?.second ?: ""
+                    OutlinedTextField(
+                        value = "$openaiVoice ($selectedDesc)",
+                        onValueChange = {},
+                        readOnly = true,
+                        label = { Text("OpenAI TTS 보이스") },
+                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = openaiDropdown) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .menuAnchor(MenuAnchorType.PrimaryNotEditable)
+                    )
+                    ExposedDropdownMenu(
+                        expanded = openaiDropdown,
+                        onDismissRequest = { openaiDropdown = false }
+                    ) {
+                        OpenAiTtsClient.openAiVoices.forEach { (vName, desc) ->
+                            DropdownMenuItem(
+                                text = { Text("$vName · $desc") },
+                                onClick = {
+                                    openaiVoice = vName
+                                    openaiDropdown = false
                                 }
                             )
                         }
@@ -379,40 +423,34 @@ private fun CharacterEditDialog(
                 }
 
                 OutlinedTextField(
+                    value = voiceSeedText,
+                    onValueChange = { voiceSeedText = it.filter { ch -> ch.isDigit() }.take(7) },
+                    label = { Text("고정 음성 시드 (Voice Seed)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                OutlinedTextField(
                     value = personality,
                     onValueChange = { personality = it },
-                    label = { Text("성격 설명") },
+                    label = { Text("인물 성격") },
                     modifier = Modifier.fillMaxWidth(),
-                    maxLines = 3
+                    maxLines = 2
                 )
 
                 OutlinedTextField(
                     value = actingPrompt,
                     onValueChange = { actingPrompt = it },
-                    label = { Text("Gemini 연기 디렉션 프롬프트") },
+                    label = { Text("불변 성우 규격 카드 (고정 음색 지시)") },
                     modifier = Modifier.fillMaxWidth(),
                     maxLines = 3
                 )
 
-                Text(
-                    text = "기기 TTS 음높이(Pitch): ${"%.2f".format(pitch)}",
-                    style = MaterialTheme.typography.labelMedium
-                )
-                Slider(
-                    value = pitch,
-                    onValueChange = { pitch = it },
-                    valueRange = 0.65f..1.45f
-                )
+                Text("기기 TTS 음높이: ${"%.2f".format(pitch)}", fontSize = 12.sp)
+                Slider(value = pitch, onValueChange = { pitch = it }, valueRange = 0.65f..1.45f)
 
-                Text(
-                    text = "기기 TTS 말하기 속도: ${"%.2f".format(rate)}",
-                    style = MaterialTheme.typography.labelMedium
-                )
-                Slider(
-                    value = rate,
-                    onValueChange = { rate = it },
-                    valueRange = 0.75f..1.35f
-                )
+                Text("기기 TTS 말속도: ${"%.2f".format(rate)}", fontSize = 12.sp)
+                Slider(value = rate, onValueChange = { rate = it }, valueRange = 0.75f..1.35f)
 
                 TextButton(
                     onClick = {
@@ -427,10 +465,7 @@ private fun CharacterEditDialog(
             }
         },
         confirmButton = {
-            Button(
-                onClick = { onSave(buildDraft()) },
-                enabled = name.isNotBlank()
-            ) {
+            Button(onClick = { onSave(buildDraft()) }, enabled = name.isNotBlank()) {
                 Text("저장")
             }
         },
@@ -441,9 +476,7 @@ private fun CharacterEditDialog(
                         Text("삭제", color = MaterialTheme.colorScheme.error)
                     }
                 }
-                TextButton(onClick = onDismiss) {
-                    Text("취소")
-                }
+                TextButton(onClick = onDismiss) { Text("취소") }
             }
         }
     )

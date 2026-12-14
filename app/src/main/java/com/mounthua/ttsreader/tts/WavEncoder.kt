@@ -59,10 +59,10 @@ object WavEncoder {
 }
 
 class AudioCacheManager(
-    cacheRoot: File,
-    private val maxCacheBytes: Long = 250L * 1024L * 1024L // 250 MB
+    storageRoot: File,
+    private val maxCacheBytes: Long = 600L * 1024L * 1024L // 600 MB persistent audio vault
 ) {
-    private val dir: File = File(cacheRoot, "tts_audio").apply { mkdirs() }
+    private val dir: File = File(storageRoot, "tts_vault").apply { mkdirs() }
 
     fun getFileForKey(key: String): File {
         val hash = sha256(key)
@@ -89,6 +89,11 @@ class AudioCacheManager(
         }
         trimIfNeeded()
         return target
+    }
+
+    fun remove(key: String) {
+        val file = getFileForKey(key)
+        if (file.exists()) file.delete()
     }
 
     fun totalSizeBytes(): Long {

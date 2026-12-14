@@ -7,6 +7,8 @@ import com.mounthua.ttsreader.data.NovelTextParser
 import com.mounthua.ttsreader.data.SampleMountHuaText
 import com.mounthua.ttsreader.data.SegmentType
 import com.mounthua.ttsreader.tts.GeminiDialogueAnalyzer
+import com.mounthua.ttsreader.tts.GeminiTtsClient
+import com.mounthua.ttsreader.tts.OpenAiDialogueAnalyzer
 import com.mounthua.ttsreader.tts.WavEncoder
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -117,5 +119,35 @@ class NovelReaderUnitTests {
         assertEquals(1, discovered.size)
         assertEquals("진금룡", discovered[0].name)
         assertTrue(known.containsKey("진금룡"))
+    }
+
+    @Test
+    fun openAiResponsesParserAndEmotionNormalizationWork() {
+        val openAi = OpenAiDialogueAnalyzer()
+        val sampleResponse = """
+            {
+              "id": "resp_123",
+              "output": [
+                {
+                  "type": "message",
+                  "content": [
+                    {"type": "output_text", "text": "{\"assignments\":[],\"newCharacters\":[]}"}
+                  ]
+                }
+              ]
+            }
+        """.trimIndent()
+        assertEquals("{\"assignments\":[],\"newCharacters\":[]}", openAi.extractOutputText(sampleResponse))
+
+        // Emotion normalization keeps LLM TTS voice drift bounded
+        assertEquals("능청", GeminiTtsClient.normalizeEmotion("비웃듯 장난스럽게"))
+        assertEquals("냉정", GeminiTtsClient.normalizeEmotion("차갑고 단호하게"))
+        assertEquals("분노", GeminiTtsClient.normalizeEmotion("크게 외치며"))
+        assertEquals("속삭임", GeminiTtsClient.normalizeEmotion("속마음, 나직하게"))
+
+        // Character seeds are fixed and distinct for core Mount Hua cast
+        val cheongmyeong = MountHuaPresets.defaultCharacters.first { it.name == "청명" }
+        val baekcheon = MountHuaPresets.defaultCharacters.first { it.name == "백천" }
+        assertTrue(cheongmyeong.voiceSeed != baekcheon.voiceSeed)
     }
 }

@@ -79,7 +79,9 @@ class NovelDatabase(context: Context) : SQLiteOpenHelper(
                 age_group TEXT NOT NULL DEFAULT 'ADULT',
                 personality TEXT NOT NULL DEFAULT '',
                 gemini_voice TEXT NOT NULL DEFAULT 'Charon',
+                openai_voice TEXT NOT NULL DEFAULT 'onyx',
                 acting_prompt TEXT NOT NULL DEFAULT '',
+                voice_seed INTEGER NOT NULL DEFAULT 100001,
                 android_pitch REAL NOT NULL DEFAULT 1.0,
                 android_rate REAL NOT NULL DEFAULT 1.0,
                 color_hex INTEGER NOT NULL DEFAULT 0,
@@ -92,7 +94,21 @@ class NovelDatabase(context: Context) : SQLiteOpenHelper(
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        // Initial version 1
+        if (oldVersion < 2) {
+            runCatching {
+                db.execSQL("ALTER TABLE characters ADD COLUMN openai_voice TEXT NOT NULL DEFAULT 'onyx'")
+            }
+            runCatching {
+                db.execSQL("ALTER TABLE characters ADD COLUMN voice_seed INTEGER NOT NULL DEFAULT 100001")
+            }
+            for (preset in MountHuaPresets.defaultCharacters) {
+                val cv = ContentValues().apply {
+                    put("openai_voice", preset.openaiVoice)
+                    put("voice_seed", preset.voiceSeed)
+                }
+                db.update("characters", cv, "name = ?", arrayOf(preset.name))
+            }
+        }
     }
 
     private fun seedDefaultCharacters(db: SQLiteDatabase) {
@@ -322,7 +338,7 @@ class NovelDatabase(context: Context) : SQLiteOpenHelper(
     fun getAllCharacters(): List<CharacterProfile> {
         val list = mutableListOf<CharacterProfile>()
         readableDatabase.rawQuery(
-            "SELECT name, aliases, gender, age_group, personality, gemini_voice, acting_prompt, android_pitch, android_rate, color_hex, is_preset FROM characters ORDER BY is_preset DESC, name ASC",
+            "SELECT name, aliases, gender, age_group, personality, gemini_voice, openai_voice, acting_prompt, voice_seed, android_pitch, android_rate, color_hex, is_preset FROM characters ORDER BY is_preset DESC, name ASC",
             null
         ).use { c ->
             while (c.moveToNext()) {
@@ -336,11 +352,13 @@ class NovelDatabase(context: Context) : SQLiteOpenHelper(
                             .getOrDefault(CharacterAgeGroup.ADULT),
                         personality = c.getString(4),
                         geminiVoice = c.getString(5),
-                        actingPrompt = c.getString(6),
-                        androidPitch = c.getFloat(7),
-                        androidRate = c.getFloat(8),
-                        colorHex = c.getLong(9),
-                        isPreset = c.getInt(10) == 1
+                        openaiVoice = c.getString(6),
+                        actingPrompt = c.getString(7),
+                        voiceSeed = c.getInt(8),
+                        androidPitch = c.getFloat(9),
+                        androidRate = c.getFloat(10),
+                        colorHex = c.getLong(11),
+                        isPreset = c.getInt(12) == 1
                     )
                 )
             }
@@ -369,7 +387,9 @@ class NovelDatabase(context: Context) : SQLiteOpenHelper(
         put("age_group", ageGroup.name)
         put("personality", personality)
         put("gemini_voice", geminiVoice)
+        put("openai_voice", openaiVoice)
         put("acting_prompt", actingPrompt)
+        put("voice_seed", voiceSeed)
         put("android_pitch", androidPitch)
         put("android_rate", androidRate)
         put("color_hex", colorHex)
@@ -378,6 +398,6 @@ class NovelDatabase(context: Context) : SQLiteOpenHelper(
 
     companion object {
         private const val DB_NAME = "mounthua_tts_reader.db"
-        private const val DB_VERSION = 1
+        private const val DB_VERSION = 2
     }
 }

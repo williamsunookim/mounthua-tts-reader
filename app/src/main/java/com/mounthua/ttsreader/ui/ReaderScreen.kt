@@ -2,7 +2,6 @@ package com.mounthua.ttsreader.ui
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -23,25 +22,21 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.List
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.automirrored.rounded.List
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
-import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.AssistChip
-import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -67,10 +62,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mounthua.ttsreader.data.CharacterProfile
 import com.mounthua.ttsreader.data.DialogueSegment
+import com.mounthua.ttsreader.data.LlmProvider
 import com.mounthua.ttsreader.data.MountHuaPresets
 import com.mounthua.ttsreader.data.SegmentType
 import com.mounthua.ttsreader.data.TtsEngineMode
 import com.mounthua.ttsreader.playback.SleepTimerOption
+import com.mounthua.ttsreader.ui.theme.IosHairlineDivider
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
@@ -86,9 +83,8 @@ fun ReaderScreen(
     val listState = rememberLazyListState()
     var showChaptersSheet by remember { mutableStateOf(false) }
     var showSleepTimerDialog by remember { mutableStateOf(false) }
-    var speakerEditSegment by remember { mutableStateOf<DialogueSegment?>(null) }
+    var actionSegment by remember { mutableStateOf<DialogueSegment?>(null) }
 
-    // Smoothly scroll to the active sentence as playback progresses
     LaunchedEffect(state.currentSegmentIndex, state.chapter?.id) {
         if (state.segments.isNotEmpty() && state.currentSegmentIndex in state.segments.indices) {
             val visibleIndices = listState.layoutInfo.visibleItemsInfo.map { it.index }
@@ -102,25 +98,26 @@ fun ReaderScreen(
         Box(
             modifier = modifier
                 .fillMaxSize()
-                .padding(24.dp),
+                .padding(28.dp),
             contentAlignment = Alignment.Center
         ) {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
                     text = "열려 있는 소설이 없습니다",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onBackground
                 )
                 Text(
-                    text = "서재 탭에서 화산귀환 .txt 파일을 불러오거나 체험 샘플을 선택해 주세요.",
-                    style = MaterialTheme.typography.bodyMedium,
+                    text = "서재 탭에서 .txt 파일을 불러오거나 체험 샘플을 선택해 주세요.",
+                    fontSize = 14.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 TextButton(onClick = { viewModel.selectTab(MainTab.LIBRARY) }) {
-                    Text("서재로 이동")
+                    Text("서재로 이동", fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
                 }
             }
         }
@@ -129,46 +126,59 @@ fun ReaderScreen(
 
     val chapter = state.chapter!!
     val book = state.book!!
+    val llmLabel = if (settings.llmProvider == LlmProvider.CHATGPT_OAUTH) "ChatGPT" else "Gemini"
 
     Column(modifier = modifier.fillMaxSize()) {
-        // Top Header Bar
+        // Apple Books style compact translucent navigation bar
         Surface(
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 2.dp
+            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+            tonalElevation = 0.dp
         ) {
-            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+            Column {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     IconButton(onClick = {
                         viewModel.refreshChapterSummaries(book.id)
                         showChaptersSheet = true
                     }) {
-                        Icon(Icons.AutoMirrored.Rounded.List, contentDescription = "화 목록")
+                        Icon(
+                            Icons.AutoMirrored.Rounded.List,
+                            contentDescription = "화 목록",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
                     }
-                    Column(modifier = Modifier.weight(1f)) {
+
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
                         Text(
                             text = chapter.title,
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "${book.title} · ${chapter.chapterIndex + 1}/${book.totalChapters}화",
-                            style = MaterialTheme.typography.labelSmall,
+                            text = "${chapter.chapterIndex + 1} / ${book.totalChapters}화 · ${book.title}",
+                            fontSize = 11.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
+
                     IconButton(onClick = { showSleepTimerDialog = true }) {
                         Icon(
                             Icons.Rounded.Bedtime,
                             contentDescription = "취침 타이머",
                             tint = if (state.sleepTimerOption != SleepTimerOption.OFF) {
-                                MaterialTheme.colorScheme.secondary
+                                MaterialTheme.colorScheme.primary
                             } else {
                                 MaterialTheme.colorScheme.onSurfaceVariant
                             }
@@ -176,86 +186,94 @@ fun ReaderScreen(
                     }
                 }
 
-                // Quick action chips: AI Speaker Analysis & Engine Toggle
+                // Minimalist iOS pill strip
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 4.dp),
+                        .padding(start = 16.dp, end = 16.dp, bottom = 10.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    AssistChip(
-                        onClick = {
-                            viewModel.playbackManager.analyzeCurrentChapterWithGemini(forceReanalyze = true)
-                        },
+                    Surface(
+                        onClick = { viewModel.playbackManager.analyzeCurrentChapter(forceReanalyze = true) },
                         enabled = !state.isAnalyzingChapter,
-                        label = {
-                            Text(
-                                text = when {
-                                    state.isAnalyzingChapter -> "AI 분석 중..."
-                                    chapter.isAnalyzed -> "AI 화자 분석 완료"
-                                    else -> "Gemini 화자 분석"
-                                },
-                                style = MaterialTheme.typography.labelSmall
-                            )
-                        },
-                        leadingIcon = {
+                        shape = CircleShape,
+                        color = if (chapter.isAnalyzed) {
+                            MaterialTheme.colorScheme.tertiary.copy(alpha = 0.16f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant
+                        }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
                             if (state.isAnalyzingChapter) {
-                                CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                                CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 2.dp)
                             } else if (chapter.isAnalyzed) {
                                 Icon(
                                     Icons.Rounded.CheckCircle,
                                     contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
-                                    tint = Color(0xFF56B881)
+                                    tint = MaterialTheme.colorScheme.tertiary,
+                                    modifier = Modifier.size(14.dp)
                                 )
                             } else {
                                 Icon(
                                     Icons.Rounded.AutoAwesome,
                                     contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
-                                    tint = MaterialTheme.colorScheme.secondary
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(14.dp)
                                 )
                             }
-                        }
-                    )
-
-                    AssistChip(
-                        onClick = { viewModel.toggleEngineQuick() },
-                        label = {
                             Text(
-                                text = if (settings.engineMode == TtsEngineMode.GEMINI_TTS) {
-                                    "음성: Gemini AI"
-                                } else {
-                                    "음성: 기기 TTS"
+                                text = when {
+                                    state.isAnalyzingChapter -> "$llmLabel 분석 중..."
+                                    chapter.isAnalyzed -> "$llmLabel 분석 저장됨"
+                                    else -> "$llmLabel 1화 분석"
                                 },
-                                style = MaterialTheme.typography.labelSmall
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface
                             )
-                        },
-                        colors = AssistChipDefaults.assistChipColors(
-                            containerColor = if (settings.engineMode == TtsEngineMode.GEMINI_TTS) {
-                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
-                            } else {
-                                MaterialTheme.colorScheme.surfaceVariant
-                            }
+                        }
+                    }
+
+                    Surface(
+                        onClick = { viewModel.cycleEngineQuick() },
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                    ) {
+                        val engineText = when (settings.engineMode) {
+                            TtsEngineMode.GEMINI_TTS -> "Gemini AI 보이스"
+                            TtsEngineMode.OPENAI_TTS -> "OpenAI 보이스"
+                            TtsEngineMode.ANDROID_TTS -> "기기 TTS (무료)"
+                        }
+                        Text(
+                            text = engineText,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
                         )
-                    )
+                    }
+
+                    Spacer(Modifier.weight(1f))
 
                     state.sleepRemainingSeconds?.let { sec ->
-                        val min = sec / 60
-                        val s = sec % 60
                         Text(
-                            text = "%d:%02d".format(min, s),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.secondary,
-                            fontWeight = FontWeight.Bold
+                            text = "%d:%02d".format(sec / 60, sec % 60),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary
                         )
                     }
                 }
+                IosHairlineDivider(insetStart = false)
             }
         }
 
-        // Analysis / Status / Error Banner
+        // Subtle status/error toast strip
         val bannerText = when {
             state.isAnalyzingChapter -> state.analysisProgress
             state.errorMessage != null -> state.errorMessage
@@ -268,36 +286,36 @@ fun ReaderScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(
-                        if (isError) MaterialTheme.colorScheme.error.copy(alpha = 0.18f)
-                        else MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f)
+                        if (isError) MaterialTheme.colorScheme.error.copy(alpha = 0.14f)
+                        else MaterialTheme.colorScheme.secondary.copy(alpha = 0.14f)
                     )
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
                     text = bannerText,
-                    style = MaterialTheme.typography.bodySmall,
+                    fontSize = 12.sp,
                     color = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.weight(1f)
                 )
                 if (!state.isAnalyzingChapter) {
                     IconButton(
                         onClick = { viewModel.playbackManager.dismissNotice() },
-                        modifier = Modifier.size(24.dp)
+                        modifier = Modifier.size(22.dp)
                     ) {
-                        Icon(Icons.Rounded.Close, contentDescription = "닫기", modifier = Modifier.size(16.dp))
+                        Icon(Icons.Rounded.Close, contentDescription = "닫기", modifier = Modifier.size(15.dp))
                     }
                 }
             }
         }
 
-        // Novel Text Segments List
+        // Apple Books clean reading canvas
         LazyColumn(
             state = listState,
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth(),
-            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             itemsIndexed(
@@ -309,22 +327,20 @@ fun ReaderScreen(
                     ?: characters[MountHuaPresets.NARRATOR_NAME]
                     ?: MountHuaPresets.defaultCharacters.first()
 
-                SegmentCard(
+                IosSegmentRow(
                     segment = segment,
                     profile = profile,
                     isActive = isActive,
                     isPlaying = isActive && state.isPlaying,
                     onClick = { viewModel.playbackManager.playSegmentAt(idx) },
-                    onLongClick = { speakerEditSegment = segment }
+                    onLongClick = { actionSegment = segment }
                 )
             }
-            item {
-                Spacer(Modifier.height(12.dp))
-            }
+            item { Spacer(Modifier.height(16.dp)) }
         }
 
-        // Bottom Audiobook Control Deck
-        PlayerControlDeck(
+        // Apple Podcasts / Music style Bottom Control Deck
+        IosPlayerDeck(
             bookTotalChapters = book.totalChapters,
             chapterIndex = chapter.chapterIndex,
             segmentIndex = state.currentSegmentIndex,
@@ -352,7 +368,7 @@ fun ReaderScreen(
         )
     }
 
-    // Chapter List Bottom Sheet
+    // Chapter List Sheet
     if (showChaptersSheet) {
         var chapterQuery by remember { mutableStateOf("") }
         val filtered = remember(libraryState.chapterSummaries, chapterQuery) {
@@ -363,72 +379,72 @@ fun ReaderScreen(
             }
         }
 
-        ModalBottomSheet(onDismissRequest = { showChaptersSheet = false }) {
+        ModalBottomSheet(
+            onDismissRequest = { showChaptersSheet = false },
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
+                    .padding(horizontal = 20.dp)
             ) {
                 Text(
-                    text = "화 목록 (${libraryState.chapterSummaries.size}화)",
-                    style = MaterialTheme.typography.titleMedium,
+                    text = "목차 (${libraryState.chapterSummaries.size}화)",
+                    fontSize = 20.sp,
                     fontWeight = FontWeight.Bold
                 )
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(10.dp))
                 OutlinedTextField(
                     value = chapterQuery,
                     onValueChange = { chapterQuery = it },
-                    placeholder = { Text("화 번호나 제목 검색 (예: 150)") },
+                    placeholder = { Text("화 번호 또는 제목 검색 (예: 512)") },
                     singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth()
                 )
-                Spacer(Modifier.height(8.dp))
-                LazyColumn(
-                    modifier = Modifier.height(420.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
+                Spacer(Modifier.height(10.dp))
+                LazyColumn(modifier = Modifier.height(420.dp)) {
                     items(filtered, key = { it.id }) { summary ->
                         val isCurrent = summary.chapterIndex == chapter.chapterIndex
-                        Surface(
-                            onClick = {
-                                showChaptersSheet = false
-                                viewModel.openChapter(summary.chapterIndex, autoPlay = false)
-                            },
-                            shape = RoundedCornerShape(12.dp),
-                            color = if (isCurrent) {
-                                MaterialTheme.colorScheme.primaryContainer
-                            } else {
-                                Color.Transparent
-                            }
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = summary.title,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
-                                    modifier = Modifier.weight(1f),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(
+                                    if (isCurrent) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                    else Color.Transparent
                                 )
-                                if (summary.isAnalyzed) {
-                                    Text(
-                                        text = "AI",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = Color(0xFF56B881),
-                                        fontWeight = FontWeight.Bold,
-                                        modifier = Modifier.padding(start = 8.dp)
-                                    )
-                                }
+                                .combinedClickable(
+                                    onClick = {
+                                        showChaptersSheet = false
+                                        viewModel.openChapter(summary.chapterIndex, autoPlay = false)
+                                    }
+                                )
+                                .padding(horizontal = 12.dp, vertical = 13.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = summary.title,
+                                fontSize = 15.sp,
+                                fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (summary.isAnalyzed) {
+                                Text(
+                                    text = "AI 완료",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.tertiary
+                                )
                             }
                         }
+                        IosHairlineDivider(insetStart = false)
                     }
                 }
-                Spacer(Modifier.height(16.dp))
+                Spacer(Modifier.height(20.dp))
             }
         }
     }
@@ -437,7 +453,7 @@ fun ReaderScreen(
     if (showSleepTimerDialog) {
         AlertDialog(
             onDismissRequest = { showSleepTimerDialog = false },
-            title = { Text("취침 타이머") },
+            title = { Text("취침 타이머", fontWeight = FontWeight.Bold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     SleepTimerOption.entries.forEach { option ->
@@ -448,7 +464,7 @@ fun ReaderScreen(
                                 showSleepTimerDialog = false
                             },
                             shape = RoundedCornerShape(10.dp),
-                            color = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent
+                            color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else Color.Transparent
                         ) {
                             Row(
                                 modifier = Modifier
@@ -458,7 +474,8 @@ fun ReaderScreen(
                             ) {
                                 Text(
                                     text = option.label,
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
                                 )
                             }
                         }
@@ -471,56 +488,106 @@ fun ReaderScreen(
         )
     }
 
-    // Long-press manual speaker override sheet
-    speakerEditSegment?.let { seg ->
+    // Long-press iOS Action Sheet: Re-record single take OR Reassign speaker
+    actionSegment?.let { seg ->
         val allChars = remember(characters) { characters.values.sortedByDescending { it.isPreset } }
-        ModalBottomSheet(onDismissRequest = { speakerEditSegment = null }) {
-            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-                Text(
-                    text = "화자 직접 변경",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold
-                )
+        ModalBottomSheet(
+            onDismissRequest = { actionSegment = null },
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text("문장 옵션", fontSize = 19.sp, fontWeight = FontWeight.Bold)
                 Text(
                     text = seg.text,
-                    style = MaterialTheme.typography.bodySmall,
+                    fontSize = 13.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(vertical = 6.dp)
+                    overflow = TextOverflow.Ellipsis
                 )
-                LazyColumn(modifier = Modifier.height(340.dp)) {
+
+                // Re-take single segment (invalidates only this line's vault audio)
+                Surface(
+                    onClick = {
+                        actionSegment = null
+                        viewModel.regenerateSegmentAudio(seg.segmentIndex)
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 13.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.Refresh,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Column {
+                            Text(
+                                text = "이 문장만 다시 녹음 (재생성)",
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = "영구 캐시에 저장된 이 문장 음성만 새로 생성합니다",
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+
+                Text(
+                    text = "화자 직접 변경",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
+
+                LazyColumn(modifier = Modifier.height(280.dp)) {
                     items(allChars, key = { it.name }) { ch ->
-                        Surface(
-                            onClick = {
-                                viewModel.reassignSegmentSpeaker(seg.segmentIndex, ch.name)
-                                speakerEditSegment = null
-                            },
-                            shape = RoundedCornerShape(10.dp),
-                            color = if (ch.name == seg.speakerName) {
-                                MaterialTheme.colorScheme.primaryContainer
-                            } else Color.Transparent
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(
+                                    if (ch.name == seg.speakerName) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                    else Color.Transparent
+                                )
+                                .combinedClickable(
+                                    onClick = {
+                                        viewModel.reassignSegmentSpeaker(seg.segmentIndex, ch.name)
+                                        actionSegment = null
+                                    }
+                                )
+                                .padding(horizontal = 12.dp, vertical = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Row(
+                            Box(
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(12.dp)
-                                        .clip(CircleShape)
-                                        .background(Color(ch.colorHex))
-                                )
-                                Text(ch.name, fontWeight = FontWeight.SemiBold)
-                                Text(
-                                    text = ch.geminiVoice,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
+                                    .size(10.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(ch.colorHex))
+                            )
+                            Text(ch.name, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                            Spacer(Modifier.weight(1f))
+                            Text(
+                                text = "${ch.geminiVoice} / ${ch.openaiVoice}",
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
                 }
@@ -532,7 +599,7 @@ fun ReaderScreen(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun SegmentCard(
+private fun IosSegmentRow(
     segment: DialogueSegment,
     profile: CharacterProfile,
     isActive: Boolean,
@@ -542,66 +609,59 @@ private fun SegmentCard(
 ) {
     val accent = Color(profile.colorHex)
     val bgColor = when {
-        isActive -> accent.copy(alpha = 0.18f)
+        isActive -> accent.copy(alpha = 0.14f)
         segment.segmentType == SegmentType.DIALOGUE -> MaterialTheme.colorScheme.surface
-        segment.segmentType == SegmentType.THOUGHT -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
         else -> Color.Transparent
     }
 
-    val shape = RoundedCornerShape(14.dp)
-    Box(
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(shape)
+            .clip(RoundedCornerShape(14.dp))
             .background(bgColor)
-            .then(
-                if (isActive) Modifier.border(1.5.dp, accent, shape) else Modifier
-            )
-            .combinedClickable(
-                onClick = onClick,
-                onLongClick = onLongClick
-            )
-            .padding(horizontal = 14.dp, vertical = 11.dp)
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+            .padding(horizontal = 14.dp, vertical = 11.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (isActive || segment.segmentType == SegmentType.DIALOGUE) {
+            Box(
+                modifier = Modifier
+                    .width(3.dp)
+                    .height(if (isActive) 42.dp else 26.dp)
+                    .clip(CircleShape)
+                    .background(if (isActive) accent else accent.copy(alpha = 0.5f))
+            )
+        }
+
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             if (segment.segmentType != SegmentType.NARRATION || isActive) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(9.dp)
-                            .clip(CircleShape)
-                            .background(accent)
-                    )
                     Text(
                         text = segment.speakerName,
-                        style = MaterialTheme.typography.labelMedium,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
                         color = accent
                     )
                     if (segment.segmentType == SegmentType.THOUGHT) {
-                        Text(
-                            text = "속마음",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        Text("속마음", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     if (segment.emotion.isNotBlank()) {
                         Text(
                             text = "· ${segment.emotion}",
-                            style = MaterialTheme.typography.labelSmall,
+                            fontSize = 11.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                     if (isPlaying) {
                         Spacer(Modifier.weight(1f))
                         Text(
-                            text = "낭독 중",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = accent,
-                            fontWeight = FontWeight.Bold
+                            text = "● 낭독 중",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = accent
                         )
                     }
                 }
@@ -609,11 +669,10 @@ private fun SegmentCard(
 
             Text(
                 text = segment.text,
-                style = MaterialTheme.typography.bodyLarge.copy(
-                    lineHeight = 26.sp,
-                    fontStyle = if (segment.segmentType == SegmentType.THOUGHT) FontStyle.Italic else FontStyle.Normal,
-                    fontWeight = if (isActive) FontWeight.Medium else FontWeight.Normal
-                ),
+                fontSize = 16.5.sp,
+                lineHeight = 27.sp,
+                fontStyle = if (segment.segmentType == SegmentType.THOUGHT) FontStyle.Italic else FontStyle.Normal,
+                fontWeight = if (isActive) FontWeight.Medium else FontWeight.Normal,
                 color = MaterialTheme.colorScheme.onSurface
             )
         }
@@ -621,7 +680,7 @@ private fun SegmentCard(
 }
 
 @Composable
-private fun PlayerControlDeck(
+private fun IosPlayerDeck(
     bookTotalChapters: Int,
     chapterIndex: Int,
     segmentIndex: Int,
@@ -641,165 +700,152 @@ private fun PlayerControlDeck(
     onNextChapter: () -> Unit,
     onCycleSpeed: () -> Unit
 ) {
-    val chapterProgress = if (totalSegments > 0) {
-        (segmentIndex + 1).toFloat() / totalSegments.toFloat()
-    } else 0f
-
-    val lineProgress = if (durationMs > 0L) {
-        (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
-    } else 0f
+    val chapterProgress = if (totalSegments > 0) (segmentIndex + 1).toFloat() / totalSegments.toFloat() else 0f
+    val lineProgress = if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
 
     Surface(
-        color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 8.dp,
-        shadowElevation = 10.dp
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.98f),
+        tonalElevation = 0.dp
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            IosHairlineDivider(insetStart = false)
             LinearProgressIndicator(
                 progress = { if (durationMs > 0L) lineProgress else chapterProgress },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(3.dp)
-                    .clip(RoundedCornerShape(2.dp))
+                    .height(2.5.dp),
+                color = MaterialTheme.colorScheme.primary,
+                trackColor = MaterialTheme.colorScheme.surfaceVariant
             )
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    val accent = Color(currentProfile?.colorHex ?: 0xFFE04F73)
+                    val accent = Color(currentProfile?.colorHex ?: 0xFFFF375F)
                     Box(
                         modifier = Modifier
-                            .size(10.dp)
+                            .size(8.dp)
                             .clip(CircleShape)
                             .background(accent)
                     )
+                    Spacer(Modifier.width(7.dp))
                     Text(
                         text = buildString {
-                            append(currentSegment?.speakerName ?: "준비됨")
+                            append(currentSegment?.speakerName ?: "대기 중")
                             if (!currentSegment?.emotion.isNullOrBlank()) {
                                 append(" · ")
                                 append(currentSegment?.emotion)
                             }
                         },
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                }
-
-                Text(
-                    text = "${segmentIndex + 1}/$totalSegments",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-
-                Spacer(Modifier.width(8.dp))
-
-                Surface(
-                    onClick = onCycleSpeed,
-                    shape = RoundedCornerShape(8.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    Text(
+                        text = "${segmentIndex + 1} / $totalSegments",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Surface(
+                        onClick = onCycleSpeed,
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surfaceVariant
                     ) {
-                        Icon(Icons.Rounded.Speed, contentDescription = "배속", modifier = Modifier.size(14.dp))
                         Text(
                             text = "${"%.1f".format(playbackSpeed)}x",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                         )
                     }
                 }
-            }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceEvenly
-            ) {
-                TextButton(
-                    onClick = onPrevChapter,
-                    enabled = chapterIndex > 0,
-                    contentPadding = PaddingValues(horizontal = 6.dp)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceEvenly
                 ) {
-                    Text("이전화", style = MaterialTheme.typography.labelMedium)
-                }
+                    TextButton(
+                        onClick = onPrevChapter,
+                        enabled = chapterIndex > 0
+                    ) {
+                        Text("이전화", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                    }
 
-                IconButton(onClick = onPrevSegment) {
-                    Icon(
-                        Icons.Rounded.SkipPrevious,
-                        contentDescription = "이전 문장",
-                        modifier = Modifier.size(30.dp)
-                    )
-                }
-
-                FilledIconButton(
-                    onClick = onTogglePlayPause,
-                    modifier = Modifier.size(58.dp),
-                    colors = IconButtonDefaults.filledIconButtonColors(
-                        containerColor = MaterialTheme.colorScheme.primary,
-                        contentColor = MaterialTheme.colorScheme.onPrimary
-                    )
-                ) {
-                    if (isSynthesizing) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(26.dp),
-                            strokeWidth = 3.dp,
-                            color = MaterialTheme.colorScheme.onPrimary
-                        )
-                    } else {
+                    IconButton(onClick = onPrevSegment, modifier = Modifier.size(44.dp)) {
                         Icon(
-                            imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                            contentDescription = if (isPlaying) "일시정지" else "재생",
-                            modifier = Modifier.size(34.dp)
+                            Icons.Rounded.SkipPrevious,
+                            contentDescription = "이전 문장",
+                            modifier = Modifier.size(30.dp)
                         )
+                    }
+
+                    Surface(
+                        onClick = onTogglePlayPause,
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(56.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            if (isSynthesizing) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(24.dp),
+                                    strokeWidth = 2.5.dp,
+                                    color = Color.White
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                    contentDescription = if (isPlaying) "일시정지" else "재생",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(32.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    IconButton(onClick = onNextSegment, modifier = Modifier.size(44.dp)) {
+                        Icon(
+                            Icons.Rounded.SkipNext,
+                            contentDescription = "다음 문장",
+                            modifier = Modifier.size(30.dp)
+                        )
+                    }
+
+                    TextButton(
+                        onClick = onNextChapter,
+                        enabled = chapterIndex < bookTotalChapters - 1
+                    ) {
+                        Text("다음화", fontSize = 13.sp, fontWeight = FontWeight.Medium)
                     }
                 }
 
-                IconButton(onClick = onNextSegment) {
-                    Icon(
-                        Icons.Rounded.SkipNext,
-                        contentDescription = "다음 문장",
-                        modifier = Modifier.size(30.dp)
+                activeEngineUsed?.let { used ->
+                    val desc = when (used) {
+                        TtsEngineMode.GEMINI_TTS ->
+                            "Gemini AI (${currentProfile?.geminiVoice} · seed ${currentProfile?.voiceSeed}) · 길게 눌러 재녹음/화자변경"
+                        TtsEngineMode.OPENAI_TTS ->
+                            "OpenAI TTS (${currentProfile?.openaiVoice}) · 영구 볼트 캐시 · 길게 눌러 재녹음"
+                        TtsEngineMode.ANDROID_TTS ->
+                            "기기 TTS (피치 ${"%.2f".format(currentProfile?.androidPitch ?: 1f)}) · 길게 눌러 화자변경"
+                    }
+                    Text(
+                        text = desc,
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.align(Alignment.CenterHorizontally)
                     )
                 }
-
-                TextButton(
-                    onClick = onNextChapter,
-                    enabled = chapterIndex < bookTotalChapters - 1,
-                    contentPadding = PaddingValues(horizontal = 6.dp)
-                ) {
-                    Text("다음화", style = MaterialTheme.typography.labelMedium)
-                }
-            }
-
-            if (activeEngineUsed != null) {
-                Text(
-                    text = if (activeEngineUsed == TtsEngineMode.GEMINI_TTS) {
-                        "실제 출력: Gemini AI 연기 보이스 (${currentProfile?.geminiVoice ?: "Charon"}) · 길게 눌러 화자 수정"
-                    } else {
-                        "실제 출력: 안드로이드 기기 TTS (피치 ${"%.2f".format(currentProfile?.androidPitch ?: 1f)}) · 길게 눌러 화자 수정"
-                    },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.align(Alignment.CenterHorizontally)
-                )
             }
         }
     }
