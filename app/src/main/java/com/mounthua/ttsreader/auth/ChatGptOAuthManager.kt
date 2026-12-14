@@ -63,7 +63,11 @@ class ChatGptOAuthManager(
         val state = randomUrlSafe(24)
         val nonce = randomUrlSafe(24)
 
-        val serverSocket = ServerSocket(0, 2, InetAddress.getByName("127.0.0.1"))
+        val serverSocket = try {
+            ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
+        } catch (e: java.io.IOException) {
+            return@withContext Result.failure(e)
+        }
         serverSocket.soTimeout = 180_000 // 3 minutes for user login
         activeServerSocket = serverSocket
 
@@ -82,9 +86,9 @@ class ChatGptOAuthManager(
                 append("&code_challenge_method=S256")
                 append("&state=").append(encode(state))
                 append("&nonce=").append(encode(nonce))
+                append("&ext_agent_host_id=").append(encode(currentSession.hostId))
                 if (initialClientId == DYNAMIC_CLIENT_ID) {
                     append("&agent_name_hint=").append(encode("MountHuaTtsReader"))
-                    append("&ext_agent_host_id=").append(encode(currentSession.hostId))
                 }
             }
 
@@ -92,22 +96,17 @@ class ChatGptOAuthManager(
                 launchBrowser(activityContext, authUrl)
             }
 
-            val callbackParams = awaitLoopbackCallback(serverSocket)
+            val callbackParams = awaitLoopbackCallback(serverSocket, state)
             val error = callbackParams["error"]
             if (!error.isNullOrBlank()) {
                 val desc = callbackParams["error_description"] ?: error
                 return@withContext Result.failure(IllegalStateException("ChatGPT 로그인 취소/오류: $desc"))
             }
 
-            val returnedState = callbackParams["state"]
-            if (returnedState != state) {
-                return@withContext Result.failure(IllegalStateException("보안 상태(state) 검증에 실패했습니다."))
-            }
-
             val code = callbackParams["code"]
                 ?: return@withContext Result.failure(IllegalStateException("인증 코드가 전달되지 않았습니다."))
 
-            val resolvedClientId = callbackParams["client_id"]?.takeIf { it.isNotBlank() } ?: initialClientId
+            val resolvedClientId = resolveClientId(initialClientId, callbackParams["client_id"])
 
             val session = exchangeCodeForSession(
                 code = code,
@@ -166,54 +165,70 @@ class ChatGptOAuthManager(
         }
     }
 
-    private fun awaitLoopbackCallback(serverSocket: ServerSocket): Map<String, String> {
+    private fun awaitLoopbackCallback(serverSocket: ServerSocket, state: String): Map<String, String> {
+        val deadline = System.nanoTime() + 180_000_000_000L
         while (true) {
+            val remaining = (deadline - System.nanoTime()) / 1_000_000
+            check(remaining > 0) { "로그인 시간이 초과되었습니다. 다시 시도해 주세요." }
+            serverSocket.soTimeout = remaining.toInt()
             val client = serverSocket.accept()
             client.use { socket ->
-                val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.UTF_8))
-                val requestLine = reader.readLine() ?: continue
-                // Drain remaining HTTP headers
-                while (true) {
-                    val headerLine = reader.readLine()
-                    if (headerLine.isNullOrEmpty()) break
-                }
+                socket.soTimeout = 3000
+                try {
+                    val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.UTF_8))
+                    val requestLine = reader.readLine() ?: continue
+                    // Drain remaining HTTP headers
+                    while (true) {
+                        val headerLine = reader.readLine()
+                        if (headerLine.isNullOrEmpty()) break
+                    }
 
-                val path = requestLine.split(" ").getOrNull(1).orEmpty()
-                if (!path.startsWith("/callback")) {
-                    val notFound = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                    socket.getOutputStream().write(notFound.toByteArray(Charsets.UTF_8))
-                    socket.getOutputStream().flush()
+                    val path = requestLine.split(" ").getOrNull(1).orEmpty()
+                    if (!requestLine.startsWith("GET ") || path.substringBefore('?') != "/callback") {
+                        val notFound = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        socket.getOutputStream().write(notFound.toByteArray(Charsets.UTF_8))
+                        socket.getOutputStream().flush()
+                        continue
+                    }
+
+                    val query = path.substringAfter('?', "")
+                    val params = runCatching { parseQueryParams(query) }.getOrNull() ?: continue
+                    if (params["state"] != state) {
+                        socket.getOutputStream().write("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n".toByteArray())
+                        continue
+                    }
+                    val success = !params["code"].isNullOrBlank() && params["error"].isNullOrBlank()
+
+                    val html = if (success) {
+                        """
+                        <!doctype html>
+                        <html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+                        <title>화산낭독 로그인 확인</title>
+                        <style>body{font-family:-apple-system,BlinkMacSystemFont,sans-serif;background:#000;color:#fff;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;text-align:center;padding:24px}.card{background:#1c1c1e;border-radius:20px;padding:32px;max-width:340px}h2{margin:0 0 10px;color:#30d158}p{color:#aeaeb2;line-height:1.5;margin:0}</style>
+                        </head><body><div class="card"><h2>인증 코드 수신</h2><p>이 창을 닫고 <strong>화산낭독</strong> 앱에서 연결 결과를 확인해 주세요.</p></div></body></html>
+                        """.trimIndent()
+                    } else {
+                        """
+                        <!doctype html>
+                        <html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+                        <title>로그인 오류</title>
+                        <style>body{font-family:-apple-system,BlinkMacSystemFont,sans-serif;background:#000;color:#fff;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;text-align:center;padding:24px}.card{background:#1c1c1e;border-radius:20px;padding:32px;max-width:340px}h2{margin:0 0 10px;color:#ff453a}p{color:#aeaeb2;line-height:1.5;margin:0}</style>
+                        </head><body><div class="card"><h2>로그인을 완료하지 못했습니다</h2><p>창을 닫고 화산낭독 앱에서 다시 시도해 주세요.</p></div></body></html>
+                        """.trimIndent()
+                    }
+
+                    val bodyBytes = html.toByteArray(Charsets.UTF_8)
+                    val response = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${bodyBytes.size}\r\nConnection: close\r\n\r\n"
+                    runCatching {
+                        socket.getOutputStream().write(response.toByteArray(Charsets.UTF_8))
+                        socket.getOutputStream().write(bodyBytes)
+                        socket.getOutputStream().flush()
+                    }
+                    return params
+                } catch (_: java.io.IOException) {
+                    // Browsers can open and abandon a speculative loopback connection.
                     continue
                 }
-
-                val query = path.substringAfter('?', "")
-                val params = parseQueryParams(query)
-                val success = params["code"] != null
-
-                val html = if (success) {
-                    """
-                    <!doctype html>
-                    <html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-                    <title>화산낭독 로그인 완료</title>
-                    <style>body{font-family:-apple-system,BlinkMacSystemFont,sans-serif;background:#000;color:#fff;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;text-align:center;padding:24px}.card{background:#1c1c1e;border-radius:20px;padding:32px;max-width:340px}h2{margin:0 0 10px;color:#30d158}p{color:#aeaeb2;line-height:1.5;margin:0}</style>
-                    </head><body><div class="card"><h2>ChatGPT 연결 완료</h2><p>이 창을 닫고 <strong>화산낭독</strong> 앱으로 돌아가 주세요.</p></div></body></html>
-                    """.trimIndent()
-                } else {
-                    """
-                    <!doctype html>
-                    <html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-                    <title>로그인 오류</title>
-                    <style>body{font-family:-apple-system,BlinkMacSystemFont,sans-serif;background:#000;color:#fff;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;text-align:center;padding:24px}.card{background:#1c1c1e;border-radius:20px;padding:32px;max-width:340px}h2{margin:0 0 10px;color:#ff453a}p{color:#aeaeb2;line-height:1.5;margin:0}</style>
-                    </head><body><div class="card"><h2>로그인을 완료하지 못했습니다</h2><p>창을 닫고 화산낭독 앱에서 다시 시도해 주세요.</p></div></body></html>
-                    """.trimIndent()
-                }
-
-                val bodyBytes = html.toByteArray(Charsets.UTF_8)
-                val response = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${bodyBytes.size}\r\nConnection: close\r\n\r\n"
-                socket.getOutputStream().write(response.toByteArray(Charsets.UTF_8))
-                socket.getOutputStream().write(bodyBytes)
-                socket.getOutputStream().flush()
-                return params
             }
         }
     }
@@ -251,7 +266,8 @@ class ChatGptOAuthManager(
             }
             val refreshToken = json.optString("refresh_token", "")
             val expiresIn = json.optLong("expires_in", 3600L)
-            val issuedClientId = json.optString("client_id", clientId).ifBlank { clientId }
+            val issuedClientId = resolveClientId(clientId, json.optString("client_id"))
+            requirePlanAccess(json.optString("scope"))
             val (email, name) = parseIdTokenClaims(json.optString("id_token", ""))
 
             return ChatGptAuthSession(
@@ -356,6 +372,22 @@ class ChatGptOAuthManager(
         const val TOKEN_ENDPOINT = "https://auth.openai.com/api/accounts/oauth/token"
         const val DYNAMIC_CLIENT_ID = "dynamic_agent_client"
         const val OPENAI_API_RESOURCE = "https://api.openai.com/v1"
-        const val PLAN_USAGE_SCOPES = "openid profile email offline_access resource.invoke"
+        private const val DIRECT_SCOPE = "chatgpt.tokens.use.direct"
+        const val PLAN_USAGE_SCOPES = "openid profile email offline_access resource.invoke $DIRECT_SCOPE"
+
+        internal fun requirePlanAccess(scope: String) {
+            check(DIRECT_SCOPE in scope.split(' ')) {
+                "ChatGPT 요금제 사용 권한이 없습니다. 다시 로그인해 권한을 승인해 주세요."
+            }
+        }
+
+        internal fun resolveClientId(requested: String, returned: String?): String {
+            val issued = returned?.takeIf { it.isNotBlank() } ?: requested
+            check(issued != DYNAMIC_CLIENT_ID) { "ChatGPT에서 앱 등록 ID를 받지 못했습니다." }
+            check(requested == DYNAMIC_CLIENT_ID || issued == requested) {
+                "기존 ChatGPT 등록 ID와 일치하지 않습니다."
+            }
+            return issued
+        }
     }
 }

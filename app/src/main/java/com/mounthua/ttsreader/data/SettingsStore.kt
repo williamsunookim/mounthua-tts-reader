@@ -50,8 +50,8 @@ class SettingsStore(context: Context) {
 
     private fun loadChatGptSession(): ChatGptAuthSession {
         var hostId = prefs.getString(KEY_OAUTH_HOST_ID, "") ?: ""
-        if (hostId.isBlank()) {
-            hostId = UUID.randomUUID().toString()
+        if (!hostId.startsWith("urn:")) {
+            hostId = "urn:uuid:" + hostId.ifBlank { UUID.randomUUID().toString() }
             prefs.edit().putString(KEY_OAUTH_HOST_ID, hostId).apply()
         }
         return ChatGptAuthSession(
