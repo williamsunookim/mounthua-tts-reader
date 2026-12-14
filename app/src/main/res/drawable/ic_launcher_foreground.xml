@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- 5-petal plum blossom (매화) -->
+    <path
+        android:fillColor="#E04F73"
+        android:pathData="M54,28 C58,28 62,33 61,40 C60,46 57,50 54,50 C51,50 48,46 47,40 C46,33 50,28 54,28 Z" />
+    <path
+        android:fillColor="#D6456B"
+        android:pathData="M78,45 C80,49 77,55 71,57 C65,59 60,57 58,54 C56,51 59,46 65,44 C71,41 76,42 78,45 Z" />
+    <path
+        android:fillColor="#C6375E"
+        android:pathData="M70,74 C67,77 60,76 56,70 C52,65 52,60 54,57 C57,55 62,57 66,62 C70,67 72,71 70,74 Z" />
+    <path
+        android:fillColor="#C6375E"
+        android:pathData="M38,74 C36,71 38,67 42,62 C46,57 51,55 54,57 C56,60 56,65 52,70 C48,76 41,77 38,74 Z" />
+    <path
+        android:fillColor="#D6456B"
+        android:pathData="M30,45 C32,42 37,41 43,44 C49,46 52,51 50,54 C48,57 43,59 37,57 C31,55 28,49 30,45 Z" />
+    <!-- Golden center + sound wave hint -->
+    <path
+        android:fillColor="#F0C46C"
+        android:pathData="M54,48 A6,6 0 1,1 53.99,48 Z" />
+</vector>

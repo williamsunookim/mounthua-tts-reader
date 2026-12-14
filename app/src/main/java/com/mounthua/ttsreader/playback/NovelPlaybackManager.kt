@@ -1,0 +1,778 @@
+package com.mounthua.ttsreader.playback
+
+import android.content.ComponentName
+import android.content.Context
+import android.net.Uri
+import androidx.core.content.ContextCompat
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
+import com.google.common.util.concurrent.ListenableFuture
+import com.mounthua.ttsreader.data.ChapterContent
+import com.mounthua.ttsreader.data.CharacterProfile
+import com.mounthua.ttsreader.data.DialogueSegment
+import com.mounthua.ttsreader.data.LocalSpeakerHeuristic
+import com.mounthua.ttsreader.data.MountHuaPresets
+import com.mounthua.ttsreader.data.NovelBook
+import com.mounthua.ttsreader.data.NovelDatabase
+import com.mounthua.ttsreader.data.NovelTextParser
+import com.mounthua.ttsreader.data.SegmentType
+import com.mounthua.ttsreader.data.SettingsStore
+import com.mounthua.ttsreader.data.TtsEngineMode
+import com.mounthua.ttsreader.tts.GeminiDialogueAnalyzer
+import com.mounthua.ttsreader.tts.HybridTtsEngine
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+
+enum class SleepTimerOption(val label: String, val minutes: Int?) {
+    OFF("꺼짐", null),
+    MIN_15("15분", 15),
+    MIN_30("30분", 30),
+    MIN_60("60분", 60),
+    END_OF_CHAPTER("이 화 끝나면 정지", -1)
+}
+
+data class PlaybackUiState(
+    val book: NovelBook? = null,
+    val chapter: ChapterContent? = null,
+    val segments: List<DialogueSegment> = emptyList(),
+    val currentSegmentIndex: Int = 0,
+    val isPlaying: Boolean = false,
+    val isSynthesizing: Boolean = false,
+    val isAnalyzingChapter: Boolean = false,
+    val analysisProgress: String = "",
+    val activeEngineUsed: TtsEngineMode? = null,
+    val statusNotice: String? = null,
+    val errorMessage: String? = null,
+    val sleepTimerOption: SleepTimerOption = SleepTimerOption.OFF,
+    val sleepRemainingSeconds: Int? = null,
+    val currentPositionMs: Long = 0L,
+    val currentDurationMs: Long = 0L
+) {
+    val currentSegment: DialogueSegment?
+        get() = segments.getOrNull(currentSegmentIndex)
+}
+
+class NovelPlaybackManager(
+    private val appContext: Context,
+    private val database: NovelDatabase,
+    private val settingsStore: SettingsStore,
+    private val dialogueAnalyzer: GeminiDialogueAnalyzer,
+    private val ttsEngine: HybridTtsEngine
+) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    private val _state = MutableStateFlow(PlaybackUiState())
+    val state: StateFlow<PlaybackUiState> = _state.asStateFlow()
+
+    private val _characters = MutableStateFlow<Map<String, CharacterProfile>>(emptyMap())
+    val characters: StateFlow<Map<String, CharacterProfile>> = _characters.asStateFlow()
+
+    private var exoPlayer: ExoPlayer? = null
+    private var controllerFuture: ListenableFuture<MediaController>? = null
+    private var playerReadyDeferred: CompletableDeferred<ExoPlayer>? = null
+
+    private var activeLoadJob: Job? = null
+    private var analyzeJob: Job? = null
+    private var sleepTimerJob: Job? = null
+    private var progressTickerJob: Job? = null
+
+    private var loadedChapterId: Long = -1L
+    private var loadedSegmentIndex: Int = -1
+    private var loadedFileKey: String = ""
+    private var isPreviewPlaying: Boolean = false
+
+    @Volatile
+    private var desiredPlaying: Boolean = false
+
+    private val playerListener = object : Player.Listener {
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            if (isPreviewPlaying) return
+            _state.update { it.copy(isPlaying = isPlaying) }
+            if (!isPlaying && !desiredPlaying) {
+                saveProgressNow()
+            }
+        }
+
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            if (isPreviewPlaying) return
+            // Handles audio focus loss or becoming noisy (Bluetooth disconnect)
+            if (!playWhenReady && (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS ||
+                    reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY)
+            ) {
+                desiredPlaying = false
+                activeLoadJob?.cancel()
+                _state.update {
+                    it.copy(
+                        isPlaying = false,
+                        isSynthesizing = false,
+                        statusNotice = if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY) {
+                            "이어폰 연결 해제로 일시정지됨"
+                        } else {
+                            "다른 오디오 재생으로 일시정지됨"
+                        }
+                    )
+                }
+                saveProgressNow()
+            }
+        }
+
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            if (playbackState == Player.STATE_ENDED) {
+                if (isPreviewPlaying) {
+                    isPreviewPlaying = false
+                    return
+                }
+                if (desiredPlaying) {
+                    onCurrentSegmentCompleted()
+                }
+            }
+        }
+
+        override fun onPlayerError(error: PlaybackException) {
+            isPreviewPlaying = false
+            desiredPlaying = false
+            _state.update {
+                it.copy(
+                    isPlaying = false,
+                    isSynthesizing = false,
+                    errorMessage = "오디오 재생 오류: ${error.localizedMessage ?: error.errorCodeName}"
+                )
+            }
+        }
+    }
+
+    init {
+        reloadCharacters()
+        startProgressTicker()
+    }
+
+    fun reloadCharacters() {
+        scope.launch {
+            val all = withContext(Dispatchers.IO) { database.getAllCharacters() }
+            _characters.value = all.associateBy { it.name }
+        }
+    }
+
+    fun getCharacterProfile(name: String): CharacterProfile {
+        val map = _characters.value
+        return map[name]
+            ?: map[MountHuaPresets.NARRATOR_NAME]
+            ?: MountHuaPresets.defaultCharacters.first()
+    }
+
+    internal fun attachExoPlayer(player: ExoPlayer) {
+        exoPlayer?.removeListener(playerListener)
+        exoPlayer = player
+        player.addListener(playerListener)
+        player.playbackParameters = PlaybackParameters(settingsStore.current.playbackSpeed)
+        playerReadyDeferred?.complete(player)
+    }
+
+    internal fun detachExoPlayer() {
+        saveProgressNow()
+        exoPlayer?.removeListener(playerListener)
+        exoPlayer = null
+    }
+
+    private suspend fun ensureServiceAndPlayer(): ExoPlayer {
+        exoPlayer?.let { return it }
+
+        val deferred = playerReadyDeferred ?: CompletableDeferred<ExoPlayer>().also {
+            playerReadyDeferred = it
+        }
+
+        if (controllerFuture == null) {
+            val token = SessionToken(
+                appContext,
+                ComponentName(appContext, NovelPlaybackService::class.java)
+            )
+            val future = MediaController.Builder(appContext, token).buildAsync()
+            controllerFuture = future
+            future.addListener({
+                // Connecting controller ensures MediaSessionService is started and bound
+                runCatching { future.get() }
+            }, ContextCompat.getMainExecutor(appContext))
+        }
+
+        return deferred.await()
+    }
+
+    /**
+     * Opens a book at a specific chapter & segment without auto-playing (unless [autoPlay] is true).
+     */
+    fun openChapter(
+        bookId: Long,
+        chapterIndex: Int,
+        segmentIndex: Int = 0,
+        positionMs: Long = 0L,
+        autoPlay: Boolean = false
+    ) {
+        pause()
+        analyzeJob?.cancel()
+
+        scope.launch {
+            val (book, chapter, loadedSegments) = withContext(Dispatchers.IO) {
+                val b = database.getBook(bookId)
+                val ch = database.getChapter(bookId, chapterIndex)
+                if (b == null || ch == null) return@withContext Triple(null, null, emptyList<DialogueSegment>())
+
+                var segs = database.getSegments(ch.id)
+                if (segs.isEmpty()) {
+                    val rawSegs = NovelTextParser.splitChapterIntoSegments(ch.rawText)
+                    val chars = database.getAllCharacters()
+                    segs = LocalSpeakerHeuristic.attributeSpeakers(ch.id, rawSegs, chars)
+                    database.saveSegments(ch.id, segs, markAnalyzed = false)
+                }
+                Triple(b, ch, segs)
+            }
+
+            if (book == null || chapter == null) {
+                _state.update { it.copy(errorMessage = "화를 불러올 수 없습니다.") }
+                return@launch
+            }
+
+            val clampedIndex = segmentIndex.coerceIn(0, (loadedSegments.size - 1).coerceAtLeast(0))
+            loadedChapterId = -1L
+            loadedSegmentIndex = -1
+            loadedFileKey = ""
+
+            _state.update {
+                it.copy(
+                    book = book,
+                    chapter = chapter,
+                    segments = loadedSegments,
+                    currentSegmentIndex = clampedIndex,
+                    isPlaying = false,
+                    isSynthesizing = false,
+                    isAnalyzingChapter = false,
+                    analysisProgress = "",
+                    errorMessage = null,
+                    statusNotice = null,
+                    currentPositionMs = positionMs,
+                    currentDurationMs = 0L
+                )
+            }
+
+            withContext(Dispatchers.IO) {
+                database.updateReadingProgress(book.id, chapter.chapterIndex, clampedIndex, positionMs)
+            }
+
+            val settings = settingsStore.current
+            if (!chapter.isAnalyzed && settings.autoAnalyzeOnOpen && settings.geminiApiKey.isNotBlank()) {
+                analyzeCurrentChapterWithGemini(resumePlayAfter = autoPlay)
+            } else if (autoPlay && loadedSegments.isNotEmpty()) {
+                playSegmentAt(clampedIndex, initialPositionMs = positionMs)
+            }
+        }
+    }
+
+    fun analyzeCurrentChapterWithGemini(forceReanalyze: Boolean = false, resumePlayAfter: Boolean = false) {
+        val current = _state.value
+        val chapter = current.chapter ?: return
+        val segments = current.segments
+        if (segments.isEmpty()) return
+
+        val settings = settingsStore.current
+        if (settings.geminiApiKey.isBlank()) {
+            _state.update {
+                it.copy(statusNotice = "설정에서 Gemini API 키를 입력하면 AI 화자·감정 분석을 사용할 수 있습니다.")
+            }
+            if (resumePlayAfter) playSegmentAt(current.currentSegmentIndex)
+            return
+        }
+
+        if (chapter.isAnalyzed && !forceReanalyze) {
+            if (resumePlayAfter) playSegmentAt(current.currentSegmentIndex)
+            return
+        }
+
+        analyzeJob?.cancel()
+        analyzeJob = scope.launch {
+            _state.update {
+                it.copy(
+                    isAnalyzingChapter = true,
+                    analysisProgress = "Gemini가 화자와 성격을 분석 중... (0/${segments.size})",
+                    errorMessage = null
+                )
+            }
+
+            try {
+                val existingChars = withContext(Dispatchers.IO) { database.getAllCharacters() }
+                val result = dialogueAnalyzer.analyzeChapter(
+                    apiKey = settings.geminiApiKey,
+                    model = settings.analysisModel,
+                    segments = segments,
+                    existingCharacters = existingChars,
+                    onProgress = { done, total ->
+                        _state.update {
+                            it.copy(analysisProgress = "Gemini 화자·감정 분석 중... ($done/$total)")
+                        }
+                    }
+                )
+
+                withContext(Dispatchers.IO) {
+                    for (newChar in result.newlyDiscoveredCharacters) {
+                        database.upsertCharacter(newChar)
+                    }
+                    database.saveSegments(chapter.id, result.segments, markAnalyzed = true)
+                }
+
+                reloadCharacters()
+                val updatedChapter = chapter.copy(isAnalyzed = true)
+                val newNotice = if (result.newlyDiscoveredCharacters.isNotEmpty()) {
+                    val names = result.newlyDiscoveredCharacters.joinToString(", ") { it.name }
+                    "AI 화자 분석 완료 · 새 인물 등록: $names"
+                } else {
+                    "AI 화자·감정 분석 완료"
+                }
+
+                // Invalidate cached ExoPlayer item if speaker/emotion changed on current line
+                loadedFileKey = ""
+                _state.update {
+                    it.copy(
+                        chapter = updatedChapter,
+                        segments = result.segments,
+                        isAnalyzingChapter = false,
+                        analysisProgress = "",
+                        statusNotice = newNotice
+                    )
+                }
+
+                if (resumePlayAfter) {
+                    playSegmentAt(_state.value.currentSegmentIndex)
+                }
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(
+                        isAnalyzingChapter = false,
+                        analysisProgress = "",
+                        errorMessage = "AI 화자 분석 실패 (기본 화자로 재생 가능): ${e.message}"
+                    )
+                }
+                if (resumePlayAfter) {
+                    playSegmentAt(_state.value.currentSegmentIndex)
+                }
+            }
+        }
+    }
+
+    /**
+     * Toggles play/pause cleanly — guaranteed instant pause even mid-sentence or mid-synthesis.
+     */
+    fun togglePlayPause() {
+        val current = _state.value
+        if (desiredPlaying || current.isPlaying || current.isSynthesizing) {
+            pause()
+        } else {
+            play()
+        }
+    }
+
+    fun play() {
+        val current = _state.value
+        if (current.segments.isEmpty()) return
+
+        desiredPlaying = true
+        isPreviewPlaying = false
+        _state.update { it.copy(errorMessage = null) }
+
+        val player = exoPlayer
+        val chapter = current.chapter
+        val segIdx = current.currentSegmentIndex
+        val expectedKey = currentSegmentSignature(chapter?.id ?: -1L, segIdx)
+
+        // Fast-path exact-millisecond resume if this exact segment is already loaded in ExoPlayer
+        if (player != null &&
+            loadedChapterId == chapter?.id &&
+            loadedSegmentIndex == segIdx &&
+            loadedFileKey == expectedKey &&
+            player.playbackState != Player.STATE_IDLE &&
+            player.playbackState != Player.STATE_ENDED
+        ) {
+            player.playbackParameters = PlaybackParameters(settingsStore.current.playbackSpeed)
+            player.play()
+            _state.update { it.copy(isPlaying = true, isSynthesizing = false) }
+            triggerLookaheadPrefetch(segIdx + 1)
+            return
+        }
+
+        playSegmentAt(segIdx, initialPositionMs = current.currentPositionMs)
+    }
+
+    fun pause() {
+        desiredPlaying = false
+        activeLoadJob?.cancel()
+        activeLoadJob = null
+        exoPlayer?.pause()
+        _state.update { it.copy(isPlaying = false, isSynthesizing = false) }
+        saveProgressNow()
+    }
+
+    fun playSegmentAt(index: Int, initialPositionMs: Long = 0L) {
+        val current = _state.value
+        val chapter = current.chapter ?: return
+        if (index !in current.segments.indices) return
+
+        desiredPlaying = true
+        isPreviewPlaying = false
+        activeLoadJob?.cancel()
+
+        // Pause currently playing audio right away so switching lines feels snappy
+        exoPlayer?.pause()
+
+        _state.update {
+            it.copy(
+                currentSegmentIndex = index,
+                isSynthesizing = true,
+                isPlaying = false,
+                errorMessage = null
+            )
+        }
+
+        val segment = current.segments[index]
+        val profile = getCharacterProfile(segment.speakerName)
+        val settings = settingsStore.current
+        val bookTitle = current.book?.title ?: "화산귀환"
+
+        activeLoadJob = scope.launch {
+            try {
+                val player = ensureServiceAndPlayer()
+                val outcome = ttsEngine.synthesize(segment, profile, settings)
+
+                // User may have tapped Pause while synthesis was in progress
+                if (!desiredPlaying || !isActive) {
+                    _state.update { it.copy(isSynthesizing = false, isPlaying = false) }
+                    return@launch
+                }
+
+                val subtitle = buildString {
+                    append(profile.name)
+                    if (segment.emotion.isNotBlank()) {
+                        append(" · ")
+                        append(segment.emotion)
+                    }
+                    append(" | ")
+                    append(chapter.title)
+                }
+
+                val mediaItem = MediaItem.Builder()
+                    .setUri(Uri.fromFile(outcome.audioFile))
+                    .setMediaMetadata(
+                        MediaMetadata.Builder()
+                            .setTitle(subtitle)
+                            .setArtist(bookTitle)
+                            .setAlbumTitle(chapter.title)
+                            .build()
+                    )
+                    .build()
+
+                loadedChapterId = chapter.id
+                loadedSegmentIndex = index
+                loadedFileKey = currentSegmentSignature(chapter.id, index)
+
+                player.playbackParameters = PlaybackParameters(settingsStore.current.playbackSpeed)
+                player.setMediaItem(mediaItem)
+                player.prepare()
+                if (initialPositionMs > 0L) {
+                    player.seekTo(initialPositionMs)
+                }
+                player.play()
+
+                _state.update {
+                    it.copy(
+                        isSynthesizing = false,
+                        isPlaying = true,
+                        activeEngineUsed = outcome.usedEngine,
+                        statusNotice = outcome.fallbackReason ?: it.statusNotice
+                    )
+                }
+
+                saveProgressNow()
+                triggerLookaheadPrefetch(index + 1)
+            } catch (e: Exception) {
+                if (!isActive) return@launch
+                desiredPlaying = false
+                _state.update {
+                    it.copy(
+                        isSynthesizing = false,
+                        isPlaying = false,
+                        errorMessage = e.message ?: "음성 합성에 실패했습니다."
+                    )
+                }
+            }
+        }
+    }
+
+    fun nextSegment() {
+        val current = _state.value
+        val nextIdx = current.currentSegmentIndex + 1
+        if (nextIdx < current.segments.size) {
+            playSegmentAt(nextIdx)
+        } else {
+            nextChapter(autoPlay = desiredPlaying || current.isPlaying)
+        }
+    }
+
+    fun previousSegment() {
+        val current = _state.value
+        val player = exoPlayer
+        // If > 3 seconds into current line, restart line; otherwise jump to previous line
+        if (player != null && player.currentPosition > 3000L && loadedSegmentIndex == current.currentSegmentIndex) {
+            player.seekTo(0L)
+            return
+        }
+        val prevIdx = current.currentSegmentIndex - 1
+        if (prevIdx >= 0) {
+            playSegmentAt(prevIdx)
+        } else {
+            previousChapter(autoPlay = desiredPlaying || current.isPlaying)
+        }
+    }
+
+    fun nextChapter(autoPlay: Boolean = false) {
+        val book = _state.value.book ?: return
+        val currentChapter = _state.value.chapter ?: return
+        val next = currentChapter.chapterIndex + 1
+        if (next < book.totalChapters) {
+            openChapter(book.id, next, segmentIndex = 0, positionMs = 0L, autoPlay = autoPlay)
+        } else {
+            pause()
+            _state.update { it.copy(statusNotice = "마지막 화까지 모두 낭독했습니다.") }
+        }
+    }
+
+    fun previousChapter(autoPlay: Boolean = false) {
+        val book = _state.value.book ?: return
+        val currentChapter = _state.value.chapter ?: return
+        val prev = currentChapter.chapterIndex - 1
+        if (prev >= 0) {
+            openChapter(book.id, prev, segmentIndex = 0, positionMs = 0L, autoPlay = autoPlay)
+        }
+    }
+
+    fun updatePlaybackSpeed(speed: Float) {
+        val clamped = speed.coerceIn(0.6f, 2.0f)
+        settingsStore.update { it.copy(playbackSpeed = clamped) }
+        exoPlayer?.playbackParameters = PlaybackParameters(clamped)
+    }
+
+    fun setSleepTimer(option: SleepTimerOption) {
+        sleepTimerJob?.cancel()
+        sleepTimerJob = null
+
+        val minutes = option.minutes
+        if (minutes == null) {
+            _state.update { it.copy(sleepTimerOption = SleepTimerOption.OFF, sleepRemainingSeconds = null) }
+            return
+        }
+        if (minutes == -1) {
+            _state.update {
+                it.copy(
+                    sleepTimerOption = SleepTimerOption.END_OF_CHAPTER,
+                    sleepRemainingSeconds = null,
+                    statusNotice = "현재 화가 끝나면 자동 정지됩니다."
+                )
+            }
+            return
+        }
+
+        var remaining = minutes * 60
+        _state.update {
+            it.copy(
+                sleepTimerOption = option,
+                sleepRemainingSeconds = remaining,
+                statusNotice = "${minutes}분 후 자동 정지 예약됨"
+            )
+        }
+        sleepTimerJob = scope.launch {
+            while (remaining > 0 && isActive) {
+                delay(1000L)
+                remaining--
+                _state.update { it.copy(sleepRemainingSeconds = remaining) }
+            }
+            if (isActive) {
+                pause()
+                _state.update {
+                    it.copy(
+                        sleepTimerOption = SleepTimerOption.OFF,
+                        sleepRemainingSeconds = null,
+                        statusNotice = "취침 타이머로 재생이 일시정지되었습니다."
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * Synthesizes and plays a short voice sample for the Character Voices screen.
+     */
+    fun previewCharacterVoice(profile: CharacterProfile, onStatus: (String) -> Unit) {
+        pause()
+        scope.launch {
+            onStatus("${profile.name} 목소리 생성 중...")
+            try {
+                val sampleLine = sampleLineFor(profile)
+                val dummySegment = DialogueSegment(
+                    chapterId = -999L,
+                    segmentIndex = 0,
+                    text = sampleLine,
+                    segmentType = if (profile.name == MountHuaPresets.NARRATOR_NAME) {
+                        SegmentType.NARRATION
+                    } else {
+                        SegmentType.DIALOGUE
+                    },
+                    speakerName = profile.name,
+                    emotion = "대표 성격 톤"
+                )
+                val outcome = ttsEngine.synthesize(dummySegment, profile, settingsStore.current)
+                val player = ensureServiceAndPlayer()
+                isPreviewPlaying = true
+                loadedChapterId = -1L
+                loadedSegmentIndex = -1
+                loadedFileKey = ""
+
+                val item = MediaItem.Builder()
+                    .setUri(Uri.fromFile(outcome.audioFile))
+                    .setMediaMetadata(
+                        MediaMetadata.Builder()
+                            .setTitle("${profile.name} 목소리 미리듣기")
+                            .setArtist("화산낭독")
+                            .build()
+                    )
+                    .build()
+                player.playbackParameters = PlaybackParameters(settingsStore.current.playbackSpeed)
+                player.setMediaItem(item)
+                player.prepare()
+                player.play()
+
+                val engineLabel = if (outcome.usedEngine == TtsEngineMode.GEMINI_TTS) "Gemini AI" else "기기 TTS"
+                onStatus("${profile.name} 미리듣기 재생 중 ($engineLabel)")
+            } catch (e: Exception) {
+                isPreviewPlaying = false
+                onStatus("미리듣기 실패: ${e.message}")
+            }
+        }
+    }
+
+    fun dismissNotice() {
+        _state.update { it.copy(statusNotice = null, errorMessage = null) }
+    }
+
+    private fun onCurrentSegmentCompleted() {
+        val current = _state.value
+        val nextIdx = current.currentSegmentIndex + 1
+        if (nextIdx < current.segments.size) {
+            playSegmentAt(nextIdx)
+        } else {
+            // Reached end of chapter
+            if (current.sleepTimerOption == SleepTimerOption.END_OF_CHAPTER) {
+                desiredPlaying = false
+                _state.update {
+                    it.copy(
+                        isPlaying = false,
+                        sleepTimerOption = SleepTimerOption.OFF,
+                        statusNotice = "현재 화가 끝나 자동 정지되었습니다."
+                    )
+                }
+                return
+            }
+            nextChapter(autoPlay = true)
+        }
+    }
+
+    private fun triggerLookaheadPrefetch(startIndex: Int) {
+        val current = _state.value
+        val settings = settingsStore.current
+        if (startIndex >= current.segments.size) return
+        ttsEngine.prefetch(
+            segments = current.segments,
+            startIndex = startIndex,
+            count = settings.prefetchCount,
+            characterLookup = { name -> getCharacterProfile(name) },
+            settings = settings
+        )
+    }
+
+    private fun currentSegmentSignature(chapterId: Long, segmentIndex: Int): String {
+        val settings = settingsStore.current
+        val seg = _state.value.segments.getOrNull(segmentIndex)
+        val speaker = seg?.speakerName.orEmpty()
+        val profile = getCharacterProfile(speaker)
+        return "$chapterId|$segmentIndex|${settings.engineMode}|${settings.ttsModel}|${profile.geminiVoice}|${profile.androidPitch}|${profile.androidRate}|${seg?.emotion}"
+    }
+
+    private fun saveProgressNow() {
+        val current = _state.value
+        val book = current.book ?: return
+        val chapter = current.chapter ?: return
+        val pos = exoPlayer?.currentPosition?.coerceAtLeast(0L) ?: current.currentPositionMs
+        scope.launch(Dispatchers.IO) {
+            database.updateReadingProgress(
+                bookId = book.id,
+                chapterIndex = chapter.chapterIndex,
+                segmentIndex = current.currentSegmentIndex,
+                positionMs = pos
+            )
+        }
+    }
+
+    private fun startProgressTicker() {
+        progressTickerJob?.cancel()
+        progressTickerJob = scope.launch {
+            while (isActive) {
+                val p = exoPlayer
+                if (p != null && p.isPlaying && !isPreviewPlaying) {
+                    val pos = p.currentPosition.coerceAtLeast(0L)
+                    val dur = p.duration.coerceAtLeast(0L)
+                    _state.update {
+                        it.copy(currentPositionMs = pos, currentDurationMs = dur)
+                    }
+                }
+                delay(400L)
+            }
+        }
+    }
+
+    private fun sampleLineFor(profile: CharacterProfile): String = when (profile.name) {
+        MountHuaPresets.NARRATOR_NAME -> "이른 새벽, 화산의 연무장에 차가운 산안개가 낮게 깔리고 매화 향기가 은은히 퍼져 나갔다."
+        "청명" -> "어이, 사형들! 화산의 매화가 얼마나 매서운지 오늘 제대로 보여 주지!"
+        "백천" -> "청명아, 제발 소란 좀 피우지 말고 사형의 체면도 생각해 다오."
+        "유이설" -> "시끄럽다. 검이나 뽑아."
+        "윤종" -> "걸아, 제발 진정해라. 이러다 또 장문인께 혼난다니까."
+        "조걸" -> "크하하! 오늘은 내가 꼭 청명이 코를 납작하게 눌러 주고 말 테다!"
+        "현종" -> "허허, 화산에 다시 봄이 오는 소리가 들리는구나."
+        "현영" -> "돈이 아깝지 않을 만큼 우리 제자들이 아주 기특하구먼요!"
+        "당소소" -> "사천당가의 이름에 먹칠할 수는 없죠! 제가 앞장서겠습니다."
+        "혜연" -> "아미타불. 시주님, 부디 마음을 가라앉히시옵소서."
+        "장일소" -> "후후, 재미있군. 과연 화산의 검이 어디까지 닿을 수 있을지 볼까?"
+        else -> "안녕하세요, ${profile.name}의 목소리 테스트입니다. 화산귀환을 함께 읽어 드리겠습니다."
+    }
+
+    fun release() {
+        saveProgressNow()
+        activeLoadJob?.cancel()
+        analyzeJob?.cancel()
+        sleepTimerJob?.cancel()
+        progressTickerJob?.cancel()
+        controllerFuture?.let { MediaController.releaseFuture(it) }
+        controllerFuture = null
+    }
+}
