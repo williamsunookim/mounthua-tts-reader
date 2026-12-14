@@ -145,7 +145,8 @@ class ChatGptOAuthManager(
             throw IllegalStateException("ChatGPT 로그인 세션이 만료되었습니다. 설정에서 다시 로그인해 주세요.")
         }
 
-        val refreshed = refreshAccessToken(session)
+        val refreshed = withContext(Dispatchers.IO) { refreshAccessToken(session) }
+        check(settingsStore.currentChatGptSession == session) { "로그인 계정이 변경되었습니다." }
         settingsStore.saveChatGptSession(refreshed)
         refreshed.accessToken
     }

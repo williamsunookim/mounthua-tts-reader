@@ -328,7 +328,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun signOutChatGpt() {
         cancelChatGptSignIn()
         app.chatGptOAuthManager.signOut()
+        app.openAiDialogueAnalyzer.lastUsage.value = null
         _chatGptStatusMessage.value = "ChatGPT 로그아웃 완료"
+    }
+
+    val lastUsage = app.openAiDialogueAnalyzer.lastUsage.asStateFlow()
+
+    suspend fun loadPlanModels(): List<com.mounthua.ttsreader.tts.PlanModel> {
+        val token = app.chatGptOAuthManager.getValidAccessToken()
+        return app.openAiDialogueAnalyzer.catalog(token)
     }
 
     fun testChatGptConnection() {
@@ -342,9 +350,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     app.chatGptOAuthManager.getValidAccessToken()
                 }
-                val result = app.openAiDialogueAnalyzer.testConnection(token, current.chatGptModel)
+                val model = if (current.openAiApiKey.isNotBlank()) current.apiKeyModel else current.chatGptModel
+                val result = app.openAiDialogueAnalyzer.testConnection(token, model)
                 _chatGptStatusMessage.value = result.fold(
-                    onSuccess = { "연결 성공: $it" },
+                    onSuccess = { "연결 성공 · $model" },
                     onFailure = { "연결 실패: ${it.message}" }
                 )
             } catch (e: Exception) {

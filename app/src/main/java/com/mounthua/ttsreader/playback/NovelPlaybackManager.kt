@@ -350,9 +350,14 @@ class NovelPlaybackManager(
                         } else {
                             chatGptOAuthManager.getValidAccessToken()
                         }
+                        if (settings.openAiApiKey.isBlank()) {
+                            check(openAiAnalyzer.catalog(token).any { it.id == settings.chatGptModel }) {
+                                "설정에서 현재 계정으로 사용할 분석 모델을 선택해 주세요."
+                            }
+                        }
                         openAiAnalyzer.analyzeChapter(
                             bearerToken = token,
-                            model = settings.chatGptModel,
+                            model = if (settings.openAiApiKey.isNotBlank()) settings.apiKeyModel else settings.chatGptModel,
                             segments = segments,
                             existingCharacters = existingChars,
                             onProgress = { done, total ->

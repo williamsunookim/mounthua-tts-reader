@@ -21,34 +21,20 @@ class OpenAiDialogueAnalyzer(
     private val httpClient: OkHttpClient = GeminiDialogueAnalyzer.defaultHttpClient()
 ) {
 
-    suspend fun testConnection(bearerToken: String, model: String): Result<String> = withContext(Dispatchers.IO) {
-        if (bearerToken.isBlank()) {
-            return@withContext Result.failure(IllegalArgumentException("로그인 토큰이 없습니다."))
-        }
-        try {
-            val payload = JSONObject().apply {
-                put("model", model)
-                put("input", "간단히 'ChatGPT 연결 성공'이라고만 답하세요.")
-            }
-            val request = Request.Builder()
-                .url(RESPONSES_URL)
-                .header("Authorization", "Bearer $bearerToken")
-                .post(payload.toString().toRequestBody(GeminiDialogueAnalyzer.JSON_MEDIA_TYPE))
-                .build()
+    val lastUsage = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
 
-            httpClient.newCall(request).execute().use { response ->
-                val bodyStr = response.body?.string().orEmpty()
-                if (!response.isSuccessful) {
-                    return@withContext Result.failure(
-                        IllegalStateException(formatOpenAiError(response.code, bodyStr))
-                    )
-                }
-                val text = extractOutputText(bodyStr).ifBlank { "ChatGPT 연결 성공" }
-                Result.success(text.trim())
-            }
-        } catch (e: Exception) {
-            Result.failure(e)
+    suspend fun catalog(token: String) = withContext(Dispatchers.IO) {
+        val request = Request.Builder().url("https://api.openai.com/v1/models")
+            .header("Authorization", "Bearer $token").build()
+        httpClient.newCall(request).execute().use { response ->
+            val body = response.body?.string().orEmpty()
+            if (!response.isSuccessful) error(formatOpenAiError(response.code, body))
+            planModels(body).also { check(it.isNotEmpty()) { "이 계정에 표시할 모델이 없습니다." } }
         }
+    }
+
+    suspend fun testConnection(bearerToken: String, model: String): Result<String> = withContext(Dispatchers.IO) {
+        runCatching { respond(bearerToken, model, "Reply with OK only.") }
     }
 
     suspend fun analyzeChapter(
@@ -99,26 +85,14 @@ class OpenAiDialogueAnalyzer(
     }
 
     private fun requestJson(bearerToken: String, model: String, prompt: String): String {
-        val payload = JSONObject().apply {
-            put("model", model)
-            put("temperature", 0.15)
-            put("text", JSONObject().apply {
-                put("format", JSONObject().apply {
-                    put("type", "json_object")
-                })
-            })
-            put("input", JSONArray().apply {
-                put(JSONObject().apply {
-                    put("role", "system")
-                    put("content", "당신은 한국 무협 소설(화산귀환) 오디오북 연출가입니다. 반드시 유효한 JSON 객체 하나만 출력하세요.")
-                })
-                put(JSONObject().apply {
-                    put("role", "user")
-                    put("content", prompt)
-                })
-            })
-        }
+        return respond(bearerToken, model,
+            "한국 무협 소설 오디오북 연출가로서 유효한 JSON 객체 하나만 출력하세요.\n$prompt")
+    }
 
+    private fun respond(bearerToken: String, model: String, prompt: String): String {
+        check(model.isNotBlank()) { "설정에서 분석 모델을 선택해 주세요." }
+        val payload = JSONObject().put("model", model).put("store", false).put("stream", true)
+            .put("input", JSONArray().put(JSONObject().put("role", "user").put("content", prompt)))
         val request = Request.Builder()
             .url(RESPONSES_URL)
             .header("Authorization", "Bearer $bearerToken")
@@ -126,11 +100,18 @@ class OpenAiDialogueAnalyzer(
             .build()
 
         httpClient.newCall(request).execute().use { response ->
-            val bodyStr = response.body?.string().orEmpty()
-            if (!response.isSuccessful) {
-                throw IllegalStateException(formatOpenAiError(response.code, bodyStr))
+            val body = checkNotNull(response.body)
+            if (!response.isSuccessful) error(formatOpenAiError(response.code, body.string()))
+            val completed = readCompletion(body.charStream().buffered()) { failure ->
+                error(formatOpenAiError(response.code, JSONObject().put("error", failure).toString()))
             }
-            return extractOutputText(bodyStr)
+            val usage = completed.optJSONObject("usage")
+            lastUsage.value = if (usage != null && usage.has("total_tokens")) {
+                "최근 요청 · $model · 총 ${usage.getLong("total_tokens")} 토큰"
+            } else null
+            return extractOutputText(completed.toString()).also {
+                check(it.isNotBlank()) { "모델의 텍스트 응답이 비어 있습니다." }
+            }
         }
     }
 
@@ -159,8 +140,11 @@ class OpenAiDialogueAnalyzer(
         val errorCode = errorObj?.optString("code").orEmpty()
         val message = errorObj?.optString("message").orEmpty().ifBlank { bodyStr.take(180) }
         return when {
-            errorCode == "subscription_sharing_usage_limit_exceeded" ->
-                "ChatGPT 앱 주간 사용 한도에 도달했습니다. ChatGPT 설정에서 한도를 조정하거나 잠시 후 다시 시도하세요."
+            errorCode == "subscription_sharing_usage_limit_exceeded" -> {
+                lastUsage.value = "앱 또는 플랜 사용 한도에 도달했습니다."
+                "ChatGPT 사용량 설정에서 앱 및 플랜 한도를 확인하세요."
+            }
+            errorCode == "subscription_sharing_usage_unavailable" -> "현재 ChatGPT 플랜을 사용할 수 없습니다. 사용량 설정을 확인하세요."
             code == 401 ->
                 "ChatGPT 로그인이 만료되었거나 인증에 실패했습니다. 설정에서 다시 로그인해 주세요."
             else -> "ChatGPT 분석 오류 ($code): $message"

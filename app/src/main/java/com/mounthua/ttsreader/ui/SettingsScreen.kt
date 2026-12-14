@@ -183,13 +183,81 @@ fun SettingsScreen(
                         }
                     }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf("gpt-4.1-mini", "gpt-5-mini").forEach { model ->
-                            FilterChip(
-                                selected = settings.chatGptModel == model,
-                                onClick = { viewModel.updateSettings { it.copy(chatGptModel = model) } },
-                                label = { Text(model, fontSize = 12.sp) }
-                            )
+                    val keyMode = settings.openAiApiKey.isNotBlank()
+                    val usage by viewModel.lastUsage.collectAsState()
+                    val account = chatGptSession.clientId to chatGptSession.subject
+                    var models by remember(account, keyMode, chatGptSession.isSignedIn) {
+                        mutableStateOf(emptyList<com.mounthua.ttsreader.tts.PlanModel>())
+                    }
+                    var refresh by remember { mutableStateOf(0) }
+                    var loading by remember { mutableStateOf(false) }
+                    var issue by remember { mutableStateOf<String?>(null) }
+                    androidx.compose.runtime.LaunchedEffect(account, keyMode, chatGptSession.isSignedIn, refresh) {
+                        issue = null
+                        if (!keyMode && chatGptSession.isSignedIn) {
+                            loading = true
+                            try {
+                                models = viewModel.loadPlanModels()
+                            } catch (e: kotlinx.coroutines.CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                issue = e.message ?: "목록을 불러오지 못했습니다."
+                            } finally {
+                                loading = false
+                            }
+                        }
+                    }
+                    val selected = models.firstOrNull { it.id == settings.chatGptModel }
+                    if (keyMode) {
+                        Text("OpenAI API 키 사용 · ChatGPT 구독과 별도 과금")
+                        OutlinedTextField(
+                            value = settings.apiKeyModel,
+                            onValueChange = { v -> viewModel.updateSettings { it.copy(apiKeyModel = v) } },
+                            label = { Text("Responses API 모델 ID") },
+                            singleLine = true, modifier = Modifier.fillMaxWidth()
+                        )
+                    } else if (chatGptSession.isSignedIn) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("대사 분석 · ChatGPT 플랜", modifier = Modifier.weight(1f))
+                            TextButton(enabled = !loading, onClick = { refresh++ }) {
+                                Text(if (loading) "조회 중…" else "목록 새로고침")
+                            }
+                        }
+                        issue?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                        if (models.isNotEmpty()) {
+                            var expanded by remember { mutableStateOf(false) }
+                            androidx.compose.foundation.layout.Box {
+                                androidx.compose.material3.OutlinedButton(
+                                    onClick = { expanded = true }, modifier = Modifier.fillMaxWidth()
+                                ) { Text(selected?.name ?: "계정에서 사용할 모델 선택 ▾") }
+                                androidx.compose.material3.DropdownMenu(
+                                    expanded = expanded, onDismissRequest = { expanded = false }
+                                ) {
+                                    models.forEach { model ->
+                                        androidx.compose.material3.DropdownMenuItem(
+                                            text = { Text(model.name) },
+                                            onClick = {
+                                                viewModel.updateSettings { it.copy(chatGptModel = model.id) }
+                                                expanded = false
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                            if (selected == null && settings.chatGptModel.isNotBlank()) {
+                                Text("이전 모델 ${settings.chatGptModel}이 목록에 없습니다. 새 모델을 선택하세요.")
+                            }
+                        }
+                    } else {
+                        Text("로그인하면 계정에서 선택할 수 있는 분석 모델을 불러옵니다.")
+                    }
+                    if (chatGptSession.isSignedIn || keyMode) {
+                        usage?.let { Text(it, fontSize = 13.sp) }
+                        val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
+                        TextButton(onClick = {
+                            uriHandler.openUri(if (keyMode) "https://platform.openai.com/usage" else "https://chatgpt.com/settings/usage")
+                        }) {
+                            Text(if (keyMode) "OpenAI API 사용량 보기 ↗" else "ChatGPT 잔여량 및 앱 한도 확인 ↗")
                         }
                     }
 
@@ -199,7 +267,7 @@ fun SettingsScreen(
                     ) {
                         TextButton(
                             onClick = { viewModel.testChatGptConnection() },
-                            enabled = !isTestingApi && (chatGptSession.isSignedIn || settings.openAiApiKey.isNotBlank()),
+                            enabled = !isTestingApi && (if (keyMode) settings.apiKeyModel.isNotBlank() else selected != null),
                             contentPadding = PaddingValues(horizontal = 8.dp)
                         ) {
                             Text("연결 테스트", fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.secondary)

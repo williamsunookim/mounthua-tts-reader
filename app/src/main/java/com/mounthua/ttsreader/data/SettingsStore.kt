@@ -27,7 +27,8 @@ class SettingsStore(context: Context) {
         return AppSettings(
             llmProvider = runCatching { LlmProvider.valueOf(providerName) }
                 .getOrDefault(LlmProvider.CHATGPT_OAUTH),
-            chatGptModel = prefs.getString(KEY_CHATGPT_MODEL, "gpt-4.1-mini") ?: "gpt-4.1-mini",
+            chatGptModel = prefs.getString(KEY_CHATGPT_MODEL, "").orEmpty(),
+            apiKeyModel = prefs.getString("api_key_model", "").orEmpty(),
             chatGptCustomClientId = prefs.getString(KEY_CHATGPT_CUSTOM_CLIENT_ID, "") ?: "",
             openAiApiKey = prefs.getString(KEY_OPENAI_API_KEY, "") ?: "",
             geminiApiKey = prefs.getString(KEY_API_KEY, "") ?: "",
@@ -72,6 +73,7 @@ class SettingsStore(context: Context) {
         prefs.edit()
             .putString(KEY_LLM_PROVIDER, updated.llmProvider.name)
             .putString(KEY_CHATGPT_MODEL, updated.chatGptModel.trim())
+            .putString("api_key_model", updated.apiKeyModel.trim())
             .putString(KEY_CHATGPT_CUSTOM_CLIENT_ID, updated.chatGptCustomClientId.trim())
             .putString(KEY_OPENAI_API_KEY, updated.openAiApiKey.trim())
             .putString(KEY_API_KEY, updated.geminiApiKey.trim())

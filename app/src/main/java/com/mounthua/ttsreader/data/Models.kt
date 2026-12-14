@@ -109,7 +109,8 @@ data class ChatGptAuthSession(
 
 data class AppSettings(
     val llmProvider: LlmProvider = LlmProvider.CHATGPT_OAUTH,
-    val chatGptModel: String = "gpt-4.1-mini",
+    val chatGptModel: String = "",
+    val apiKeyModel: String = "",
     val chatGptCustomClientId: String = "",
     val openAiApiKey: String = "",
     val geminiApiKey: String = "",
