@@ -160,7 +160,7 @@ fun SettingsScreen(
                                     color = MaterialTheme.colorScheme.surface
                                 )
                                 Spacer(Modifier.width(8.dp))
-                                Text("브라우저 로그인 대기 중...", fontWeight = FontWeight.SemiBold)
+                                Text("로그인 진행 중...", fontWeight = FontWeight.SemiBold)
                             } else {
                                 Icon(Icons.AutoMirrored.Rounded.Login, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(8.dp))
@@ -238,7 +238,8 @@ fun SettingsScreen(
                         Text(
                             text = msg,
                             fontSize = 12.sp,
-                            color = if (msg.startsWith("연결") || msg.startsWith("로그인 완료")) {
+                            color = if (isSigningIn) MaterialTheme.colorScheme.primary
+                            else if (msg.startsWith("연결") || msg.startsWith("로그인 완료")) {
                                 MaterialTheme.colorScheme.tertiary
                             } else MaterialTheme.colorScheme.error
                         )

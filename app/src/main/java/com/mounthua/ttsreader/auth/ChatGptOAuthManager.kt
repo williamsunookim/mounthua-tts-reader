@@ -4,7 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.util.Base64
-import androidx.browser.customtabs.CustomTabsIntent
+import kotlinx.coroutines.ensureActive
 import com.mounthua.ttsreader.data.ChatGptAuthSession
 import com.mounthua.ttsreader.data.SettingsStore
 import com.mounthua.ttsreader.tts.GeminiDialogueAnalyzer
@@ -44,10 +44,10 @@ class ChatGptOAuthManager(
     }
 
     /**
-     * Opens Chrome Custom Tabs for Sign in with ChatGPT, waits for the loopback callback,
+     * Opens the system browser for Sign in with ChatGPT, waits for the loopback callback,
      * exchanges the PKCE code for tokens, and stores the session.
      */
-    suspend fun signIn(activityContext: Context): Result<ChatGptAuthSession> = withContext(Dispatchers.IO) {
+    suspend fun signIn(activityContext: Context, status: (String) -> Unit = {}): Result<ChatGptAuthSession> = withContext(Dispatchers.IO) {
         cancelPendingSignIn()
 
         val currentSession = settingsStore.currentChatGptSession
@@ -66,9 +66,8 @@ class ChatGptOAuthManager(
         val serverSocket = try {
             ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
         } catch (e: java.io.IOException) {
-            return@withContext Result.failure(e)
+            return@withContext Result.failure(IllegalStateException("기기 내 인증 서버를 열 수 없습니다.", e))
         }
-        serverSocket.soTimeout = 180_000 // 3 minutes for user login
         activeServerSocket = serverSocket
 
         try {
@@ -94,9 +93,10 @@ class ChatGptOAuthManager(
 
             withContext(Dispatchers.Main) {
                 launchBrowser(activityContext, authUrl)
+                status("기본 브라우저에서 로그인을 완료해 주세요. 기기 내 콜백 대기 중 (최대 10분, 포트 $port)")
             }
 
-            val callbackParams = awaitLoopbackCallback(serverSocket, state)
+            val callbackParams = awaitLoopbackCallback(serverSocket, state, status)
             val error = callbackParams["error"]
             if (!error.isNullOrBlank()) {
                 val desc = callbackParams["error_description"] ?: error
@@ -108,7 +108,10 @@ class ChatGptOAuthManager(
 
             val resolvedClientId = resolveClientId(initialClientId, callbackParams["client_id"])
 
+            status("인증 응답 수신 완료 · 토큰 교환 중")
             val session = exchangeCodeForSession(
+                nonce = nonce,
+                status = status,
                 code = code,
                 codeVerifier = codeVerifier,
                 redirectUri = redirectUri,
@@ -116,6 +119,11 @@ class ChatGptOAuthManager(
                 hostId = currentSession.hostId
             )
 
+            coroutineContext.ensureActive()
+            check(activeServerSocket === serverSocket) { "로그인이 취소되었습니다." }
+            if (currentSession.clientId == session.clientId && currentSession.subject.isNotBlank()) {
+                check(currentSession.subject == session.subject) { "이전에 등록한 계정과 다릅니다." }
+            }
             settingsStore.saveChatGptSession(session)
             Result.success(session)
         } catch (e: Exception) {
@@ -151,27 +159,31 @@ class ChatGptOAuthManager(
     }
 
     private fun launchBrowser(context: Context, url: String) {
-        val uri = Uri.parse(url)
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+            addCategory(Intent.CATEGORY_BROWSABLE)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
         try {
-            val customTabsIntent = CustomTabsIntent.Builder()
-                .setShowTitle(true)
-                .build()
-            customTabsIntent.launchUrl(context, uri)
-        } catch (_: Exception) {
-            val fallback = Intent(Intent.ACTION_VIEW, uri).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            context.startActivity(fallback)
+            context.startActivity(intent)
+        } catch (e: android.content.ActivityNotFoundException) {
+            throw IllegalStateException("기본 브라우저를 설치하거나 활성화해 주세요.", e)
         }
     }
 
-    private fun awaitLoopbackCallback(serverSocket: ServerSocket, state: String): Map<String, String> {
-        val deadline = System.nanoTime() + 180_000_000_000L
+    private fun awaitLoopbackCallback(
+        serverSocket: ServerSocket, state: String, status: (String) -> Unit
+    ): Map<String, String> {
+        val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.MINUTES.toNanos(10)
+        val timeout = "10분 동안 유효한 인증 응답을 받지 못했습니다. 같은 기기의 기본 브라우저에서 다시 시도해 주세요."
         while (true) {
             val remaining = (deadline - System.nanoTime()) / 1_000_000
-            check(remaining > 0) { "로그인 시간이 초과되었습니다. 다시 시도해 주세요." }
+            check(remaining > 0) { timeout }
             serverSocket.soTimeout = remaining.toInt()
-            val client = serverSocket.accept()
+            val client = try {
+                serverSocket.accept()
+            } catch (e: java.net.SocketTimeoutException) {
+                throw IllegalStateException(timeout, e)
+            }
             client.use { socket ->
                 socket.soTimeout = 3000
                 try {
@@ -194,6 +206,7 @@ class ChatGptOAuthManager(
                     val query = path.substringAfter('?', "")
                     val params = runCatching { parseQueryParams(query) }.getOrNull() ?: continue
                     if (params["state"] != state) {
+                        status("현재 로그인 요청과 다른 응답을 무시했습니다. 가장 최근에 열린 창에서 계속해 주세요.")
                         socket.getOutputStream().write("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n".toByteArray())
                         continue
                     }
@@ -234,6 +247,8 @@ class ChatGptOAuthManager(
     }
 
     private fun exchangeCodeForSession(
+        nonce: String,
+        status: (String) -> Unit,
         code: String,
         codeVerifier: String,
         redirectUri: String,
@@ -268,9 +283,13 @@ class ChatGptOAuthManager(
             val expiresIn = json.optLong("expires_in", 3600L)
             val issuedClientId = resolveClientId(clientId, json.optString("client_id"))
             requirePlanAccess(json.optString("scope"))
-            val (email, name) = parseIdTokenClaims(json.optString("id_token", ""))
+            status("OpenAI 공개키로 계정 확인 중")
+            val claims = verifiedClaims(json.optString("id_token"), issuedClientId, nonce)
+            val email = claims.optString("email")
+            val name = claims.optString("name", claims.optString("preferred_username"))
 
             return ChatGptAuthSession(
+                subject = claims.getString("sub"),
                 accessToken = accessToken,
                 refreshToken = refreshToken,
                 expiresAtEpochSec = (System.currentTimeMillis() / 1000L) + expiresIn,
@@ -304,9 +323,19 @@ class ChatGptOAuthManager(
             val accessToken = json.optString("access_token")
             val refreshToken = json.optString("refresh_token", session.refreshToken).ifBlank { session.refreshToken }
             val expiresIn = json.optLong("expires_in", 3600L)
-            val (email, name) = parseIdTokenClaims(json.optString("id_token", ""))
+            val claims = if (json.has("id_token")) {
+                verifiedClaims(json.getString("id_token"), session.clientId, null)
+            } else null
+            if (claims != null && session.subject.isNotBlank()) {
+                check(claims.getString("sub") == session.subject) { "갱신된 계정 정보가 일치하지 않습니다." }
+            }
+            if (json.has("scope")) requirePlanAccess(json.getString("scope"))
+            check(accessToken.isNotBlank()) { "갱신된 액세스 토큰이 없습니다." }
+            val email = claims?.optString("email").orEmpty()
+            val name = claims?.optString("name").orEmpty()
 
             return session.copy(
+                subject = claims?.getString("sub") ?: session.subject,
                 accessToken = accessToken,
                 refreshToken = refreshToken,
                 expiresAtEpochSec = (System.currentTimeMillis() / 1000L) + expiresIn,
@@ -316,17 +345,22 @@ class ChatGptOAuthManager(
         }
     }
 
-    internal fun parseIdTokenClaims(idToken: String): Pair<String, String> {
-        if (idToken.isBlank()) return "" to ""
-        return runCatching {
-            val parts = idToken.split('.')
-            if (parts.size < 2) return "" to ""
-            val payloadBytes = Base64.decode(parts[1], Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
-            val json = JSONObject(String(payloadBytes, Charsets.UTF_8))
-            val email = json.optString("email", "")
-            val name = json.optString("name", json.optString("preferred_username", ""))
-            email to name
-        }.getOrDefault("" to "")
+    private fun verifiedClaims(token: String, clientId: String, nonce: String?): JSONObject {
+        check(token.isNotBlank()) { "계정 확인용 ID 토큰이 없습니다." }
+        val request = Request.Builder().url("https://auth.openai.com/.well-known/jwks.json").build()
+        val keys = try {
+            httpClient.newCall(request).execute().use {
+                check(it.isSuccessful)
+                JSONObject(it.body!!.string()).getJSONArray("keys")
+            }
+        } catch (e: Exception) {
+            throw IllegalStateException("OpenAI 공개키를 가져오지 못했습니다. 네트워크를 확인해 주세요.", e)
+        }
+        return try {
+            IdTokenVerifier.verify(token, keys, clientId, nonce)
+        } catch (e: Exception) {
+            throw IllegalStateException("ID 토큰 검증 실패. 기기 시간을 확인하고 다시 로그인해 주세요.", e)
+        }
     }
 
     private fun parseQueryParams(query: String): Map<String, String> {

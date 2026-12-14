@@ -282,12 +282,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         playbackManager.setSleepTimer(option)
     }
 
+    private var signInJob: kotlinx.coroutines.Job? = null
+
     fun signInWithChatGpt(activityContext: Context) {
         if (_isSigningInChatGpt.value) return
-        viewModelScope.launch {
+        signInJob = viewModelScope.launch {
             _isSigningInChatGpt.value = true
             _chatGptStatusMessage.value = "브라우저에서 ChatGPT 로그인을 완료해 주세요..."
-            val result = app.chatGptOAuthManager.signIn(activityContext)
+            val result = app.chatGptOAuthManager.signIn(activityContext) { message ->
+                if (coroutineContext[kotlinx.coroutines.Job]?.isActive == true) {
+                    _chatGptStatusMessage.value = message
+                }
+            }
             _chatGptStatusMessage.value = result.fold(
                 onSuccess = { session ->
                     settingsStore.update { it.copy(llmProvider = LlmProvider.CHATGPT_OAUTH) }
@@ -301,12 +307,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun cancelChatGptSignIn() {
+        signInJob?.cancel()
         app.chatGptOAuthManager.cancelPendingSignIn()
         _isSigningInChatGpt.value = false
         _chatGptStatusMessage.value = "로그인이 취소되었습니다."
     }
 
     fun signOutChatGpt() {
+        cancelChatGptSignIn()
         app.chatGptOAuthManager.signOut()
         _chatGptStatusMessage.value = "ChatGPT 로그아웃 완료"
     }

@@ -100,7 +100,8 @@ data class ChatGptAuthSession(
     val clientId: String = "",
     val userEmail: String = "",
     val userName: String = "",
-    val hostId: String = ""
+    val hostId: String = "",
+    val subject: String = ""
 ) {
     val isSignedIn: Boolean get() = accessToken.isNotBlank()
     val isExpired: Boolean get() = expiresAtEpochSec > 0L && (System.currentTimeMillis() / 1000L) >= (expiresAtEpochSec - 60L)

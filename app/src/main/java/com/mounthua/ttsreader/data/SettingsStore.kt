@@ -61,6 +61,7 @@ class SettingsStore(context: Context) {
             clientId = prefs.getString(KEY_OAUTH_CLIENT_ID, "") ?: "",
             userEmail = prefs.getString(KEY_OAUTH_USER_EMAIL, "") ?: "",
             userName = prefs.getString(KEY_OAUTH_USER_NAME, "") ?: "",
+            subject = prefs.getString("oauth_subject", "").orEmpty(),
             hostId = hostId
         )
     }
@@ -91,6 +92,7 @@ class SettingsStore(context: Context) {
     fun saveChatGptSession(session: ChatGptAuthSession) {
         _chatGptSession.value = session
         prefs.edit()
+            .putString("oauth_subject", session.subject)
             .putString(KEY_OAUTH_ACCESS_TOKEN, session.accessToken)
             .putString(KEY_OAUTH_REFRESH_TOKEN, session.refreshToken)
             .putLong(KEY_OAUTH_EXPIRES_AT, session.expiresAtEpochSec)
