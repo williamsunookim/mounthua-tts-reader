@@ -35,6 +35,11 @@
         </activity>
 
         <service
+            android:name=".auth.LoginService"
+            android:exported="false"
+            android:foregroundServiceType="shortService" />
+
+        <service
             android:name=".playback.NovelPlaybackService"
             android:exported="true"
             android:foregroundServiceType="mediaPlayback">

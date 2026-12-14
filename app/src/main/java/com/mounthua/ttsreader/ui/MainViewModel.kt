@@ -284,14 +284,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private var signInJob: kotlinx.coroutines.Job? = null
 
-    fun signInWithChatGpt(activityContext: Context) {
+    fun signInWithChatGpt(activityContext: Context, chooseBrowser: Boolean = false) {
         if (_isSigningInChatGpt.value) return
-        signInJob = viewModelScope.launch {
+        signInJob = viewModelScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             _isSigningInChatGpt.value = true
             _chatGptStatusMessage.value = "브라우저에서 ChatGPT 로그인을 완료해 주세요..."
-            val result = app.chatGptOAuthManager.signIn(activityContext) { message ->
-                if (coroutineContext[kotlinx.coroutines.Job]?.isActive == true) {
-                    _chatGptStatusMessage.value = message
+            val service = android.content.Intent(app, com.mounthua.ttsreader.auth.LoginService::class.java)
+            val job = coroutineContext[kotlinx.coroutines.Job]!!
+            val result = try {
+                app.startForegroundService(service)
+                app.chatGptOAuthManager.signIn(activityContext, chooseBrowser) { message ->
+                    if (job.isActive) _chatGptStatusMessage.value = message
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            } finally {
+                if (signInJob === job) {
+                    app.stopService(service)
+                    _isSigningInChatGpt.value = false
                 }
             }
             _chatGptStatusMessage.value = result.fold(
@@ -302,8 +314,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 },
                 onFailure = { "로그인 실패: ${it.message}" }
             )
-            _isSigningInChatGpt.value = false
         }
+        signInJob?.start()
     }
 
     fun cancelChatGptSignIn() {

@@ -167,6 +167,12 @@ fun SettingsScreen(
                                 Text("ChatGPT로 로그인 (구독 플랜 사용)", fontWeight = FontWeight.SemiBold)
                             }
                         }
+                        TextButton(onClick = {
+                            if (isSigningIn) viewModel.cancelChatGptSignIn()
+                            viewModel.signInWithChatGpt(context, chooseBrowser = true)
+                        }) {
+                            Text(if (isSigningIn) "다른 브라우저로 다시 시도" else "브라우저 선택해서 로그인")
+                        }
                         if (isSigningIn) {
                             TextButton(
                                 onClick = { viewModel.cancelChatGptSignIn() },

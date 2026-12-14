@@ -16,11 +16,8 @@ import okhttp3.FormBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
-import java.io.BufferedReader
-import java.io.InputStreamReader
 import java.net.InetAddress
 import java.net.ServerSocket
-import java.net.URLDecoder
 import java.net.URLEncoder
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -47,7 +44,7 @@ class ChatGptOAuthManager(
      * Opens the system browser for Sign in with ChatGPT, waits for the loopback callback,
      * exchanges the PKCE code for tokens, and stores the session.
      */
-    suspend fun signIn(activityContext: Context, status: (String) -> Unit = {}): Result<ChatGptAuthSession> = withContext(Dispatchers.IO) {
+    suspend fun signIn(activityContext: Context, chooseBrowser: Boolean = false, status: (String) -> Unit = {}): Result<ChatGptAuthSession> = withContext(Dispatchers.IO) {
         cancelPendingSignIn()
 
         val currentSession = settingsStore.currentChatGptSession
@@ -92,8 +89,8 @@ class ChatGptOAuthManager(
             }
 
             withContext(Dispatchers.Main) {
-                launchBrowser(activityContext, authUrl)
-                status("기본 브라우저에서 로그인을 완료해 주세요. 기기 내 콜백 대기 중 (최대 10분, 포트 $port)")
+                launchBrowser(activityContext, authUrl, chooseBrowser)
+                status("브라우저 응답 대기 중 (최대 2분 30초). 승인 후 화면이 멈추면 이 앱으로 돌아와 다른 브라우저로 다시 시도하세요.")
             }
 
             val callbackParams = awaitLoopbackCallback(serverSocket, state, status)
@@ -158,91 +155,17 @@ class ChatGptOAuthManager(
         settingsStore.clearChatGptSession()
     }
 
-    private fun launchBrowser(context: Context, url: String) {
+    private fun launchBrowser(context: Context, url: String, chooseBrowser: Boolean) {
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
             addCategory(Intent.CATEGORY_BROWSABLE)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         try {
-            context.startActivity(intent)
+            context.startActivity(if (chooseBrowser) {
+                Intent.createChooser(intent, "로그인할 브라우저 선택").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            } else intent)
         } catch (e: android.content.ActivityNotFoundException) {
             throw IllegalStateException("기본 브라우저를 설치하거나 활성화해 주세요.", e)
-        }
-    }
-
-    private fun awaitLoopbackCallback(
-        serverSocket: ServerSocket, state: String, status: (String) -> Unit
-    ): Map<String, String> {
-        val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.MINUTES.toNanos(10)
-        val timeout = "10분 동안 유효한 인증 응답을 받지 못했습니다. 같은 기기의 기본 브라우저에서 다시 시도해 주세요."
-        while (true) {
-            val remaining = (deadline - System.nanoTime()) / 1_000_000
-            check(remaining > 0) { timeout }
-            serverSocket.soTimeout = remaining.toInt()
-            val client = try {
-                serverSocket.accept()
-            } catch (e: java.net.SocketTimeoutException) {
-                throw IllegalStateException(timeout, e)
-            }
-            client.use { socket ->
-                socket.soTimeout = 3000
-                try {
-                    val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.UTF_8))
-                    val requestLine = reader.readLine() ?: continue
-                    // Drain remaining HTTP headers
-                    while (true) {
-                        val headerLine = reader.readLine()
-                        if (headerLine.isNullOrEmpty()) break
-                    }
-
-                    val path = requestLine.split(" ").getOrNull(1).orEmpty()
-                    if (!requestLine.startsWith("GET ") || path.substringBefore('?') != "/callback") {
-                        val notFound = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                        socket.getOutputStream().write(notFound.toByteArray(Charsets.UTF_8))
-                        socket.getOutputStream().flush()
-                        continue
-                    }
-
-                    val query = path.substringAfter('?', "")
-                    val params = runCatching { parseQueryParams(query) }.getOrNull() ?: continue
-                    if (params["state"] != state) {
-                        status("현재 로그인 요청과 다른 응답을 무시했습니다. 가장 최근에 열린 창에서 계속해 주세요.")
-                        socket.getOutputStream().write("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n".toByteArray())
-                        continue
-                    }
-                    val success = !params["code"].isNullOrBlank() && params["error"].isNullOrBlank()
-
-                    val html = if (success) {
-                        """
-                        <!doctype html>
-                        <html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-                        <title>화산낭독 로그인 확인</title>
-                        <style>body{font-family:-apple-system,BlinkMacSystemFont,sans-serif;background:#000;color:#fff;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;text-align:center;padding:24px}.card{background:#1c1c1e;border-radius:20px;padding:32px;max-width:340px}h2{margin:0 0 10px;color:#30d158}p{color:#aeaeb2;line-height:1.5;margin:0}</style>
-                        </head><body><div class="card"><h2>인증 코드 수신</h2><p>이 창을 닫고 <strong>화산낭독</strong> 앱에서 연결 결과를 확인해 주세요.</p></div></body></html>
-                        """.trimIndent()
-                    } else {
-                        """
-                        <!doctype html>
-                        <html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-                        <title>로그인 오류</title>
-                        <style>body{font-family:-apple-system,BlinkMacSystemFont,sans-serif;background:#000;color:#fff;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;text-align:center;padding:24px}.card{background:#1c1c1e;border-radius:20px;padding:32px;max-width:340px}h2{margin:0 0 10px;color:#ff453a}p{color:#aeaeb2;line-height:1.5;margin:0}</style>
-                        </head><body><div class="card"><h2>로그인을 완료하지 못했습니다</h2><p>창을 닫고 화산낭독 앱에서 다시 시도해 주세요.</p></div></body></html>
-                        """.trimIndent()
-                    }
-
-                    val bodyBytes = html.toByteArray(Charsets.UTF_8)
-                    val response = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${bodyBytes.size}\r\nConnection: close\r\n\r\n"
-                    runCatching {
-                        socket.getOutputStream().write(response.toByteArray(Charsets.UTF_8))
-                        socket.getOutputStream().write(bodyBytes)
-                        socket.getOutputStream().flush()
-                    }
-                    return params
-                } catch (_: java.io.IOException) {
-                    // Browsers can open and abandon a speculative loopback connection.
-                    continue
-                }
-            }
         }
     }
 
@@ -361,20 +284,6 @@ class ChatGptOAuthManager(
         } catch (e: Exception) {
             throw IllegalStateException("ID 토큰 검증 실패. 기기 시간을 확인하고 다시 로그인해 주세요.", e)
         }
-    }
-
-    private fun parseQueryParams(query: String): Map<String, String> {
-        if (query.isBlank()) return emptyMap()
-        val result = mutableMapOf<String, String>()
-        for (pair in query.split('&')) {
-            val idx = pair.indexOf('=')
-            if (idx > 0) {
-                val k = URLDecoder.decode(pair.substring(0, idx), "UTF-8")
-                val v = URLDecoder.decode(pair.substring(idx + 1), "UTF-8")
-                result[k] = v
-            }
-        }
-        return result
     }
 
     private fun extractOAuthError(bodyStr: String): String {
