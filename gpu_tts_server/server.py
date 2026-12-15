@@ -5,7 +5,7 @@ import os
 import socket
 import time
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 import numpy as np
 import soundfile as sf
@@ -15,6 +15,14 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import Response
 from huggingface_hub import snapshot_download
 from pydantic import BaseModel
+
+try:
+    from faster_qwen3_tts import FasterQwen3TTS
+    HAS_FASTER_QWEN = True
+except ImportError:
+    FasterQwen3TTS = None
+    HAS_FASTER_QWEN = False
+
 from qwen_tts import Qwen3TTSModel
 
 MODEL_06B = "Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice"
@@ -33,7 +41,6 @@ EMOTION_DIRECTIONS = {
     "속삭임": "아주 낮고 은밀하게 속삭이듯 작은 목소리로 말해줘.",
 }
 
-# Preferred Qwen3-TTS speaker mapping for Mount Hua characters
 CHARACTER_SPEAKER_MAP = {
     "나레이터": "Ryan",
     "청명": "Dylan",
@@ -77,9 +84,10 @@ class OpenAiSpeechRequest(BaseModel):
     response_format: str = "wav"
 
 
-app = FastAPI(title="Mount Hua Home GPU Emotional TTS Server (Qwen3-TTS)")
+app = FastAPI(title="Mount Hua Home GPU Emotional TTS Server (Faster Qwen3-TTS)")
 
-_model: Optional[Qwen3TTSModel] = None
+_model: Any = None
+_using_faster_backend: bool = False
 _loaded_model_id: str = ""
 _supported_speakers: list[str] = []
 _gpu_lock = asyncio.Lock()
@@ -107,26 +115,20 @@ def pick_model_id() -> str:
     return MODEL_06B
 
 
-def load_model() -> Qwen3TTSModel:
-    global _model, _loaded_model_id, _supported_speakers
+def load_model() -> Any:
+    global _model, _using_faster_backend, _loaded_model_id, _supported_speakers
     if _model is not None:
         return _model
 
+    if torch.cuda.is_available():
+        torch.set_float32_matmul_precision("high")
+
     model_id = pick_model_id()
-    device = "cuda:0" if torch.cuda.is_available() else "cpu"
-    dtype = torch.bfloat16 if (device.startswith("cuda") and torch.cuda.is_bf16_supported()) else torch.float32
-    print(f"[Server] Loading {model_id} on {device} (dtype={dtype})...")
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    dtype = torch.bfloat16 if (device == "cuda" and torch.cuda.is_bf16_supported()) else torch.float32
+    print(f"[Server] Loading {model_id} on {device} (dtype={dtype}, faster_cuda_graphs={HAS_FASTER_QWEN and device == 'cuda'})...")
     t0 = time.time()
 
-    load_kwargs = {
-        "device_map": device,
-        "dtype": dtype,
-    }
-    # Use PyTorch native SDPA attention on Windows (fast, no flash-attn wheel needed)
-    if device.startswith("cuda"):
-        load_kwargs["attn_implementation"] = "sdpa"
-
-    # Download full snapshot directly into local_dir (avoids Windows symlink issues & stale HF OAuth tokens)
     os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
     local_dir = Path(__file__).parent / "models" / model_id.split("/")[-1]
     local_dir.mkdir(parents=True, exist_ok=True)
@@ -136,22 +138,47 @@ def load_model() -> Qwen3TTSModel:
         token=os.environ.get("HF_TOKEN") or False,
         max_workers=4,
     )
-    _model = Qwen3TTSModel.from_pretrained(local_snapshot, **load_kwargs)
-    _loaded_model_id = model_id
-    try:
-        _supported_speakers = list(_model.get_supported_speakers())
-    except Exception:
-        _supported_speakers = ["Sohee", "Ryan", "Aiden", "Vivian", "Serena", "Uncle_Fu", "Dylan", "Eric", "Ono_Anna"]
 
-    print(f"[Server] Ready in {time.time() - t0:.1f}s! Supported speakers: {_supported_speakers}")
+    if HAS_FASTER_QWEN and device == "cuda" and os.environ.get("DISABLE_FASTER_QWEN", "") != "1":
+        _model = FasterQwen3TTS.from_pretrained(local_snapshot, device="cuda", dtype=dtype)
+        _using_faster_backend = True
+        try:
+            _supported_speakers = list(_model.model.get_supported_speakers())
+        except Exception:
+            _supported_speakers = ["sohee", "ryan", "aiden", "vivian", "serena", "uncle_fu", "dylan", "eric", "ono_anna"]
+
+        # Capture CUDA Graphs once at startup so the first real request is already blazing fast
+        print("[Server] Warming up & capturing CUDA graphs (one-time ~4s)...")
+        _model.generate_custom_voice(
+            text="화산낭독 서버 준비 완료.",
+            speaker=_supported_speakers[0] if _supported_speakers else "ryan",
+            language="Korean",
+            instruct=None,
+            temperature=0.25,
+            top_p=0.7,
+            top_k=15,
+        )
+    else:
+        load_kwargs = {"device_map": "cuda:0" if device == "cuda" else "cpu", "dtype": dtype}
+        if device == "cuda":
+            load_kwargs["attn_implementation"] = "sdpa"
+        _model = Qwen3TTSModel.from_pretrained(local_snapshot, **load_kwargs)
+        _using_faster_backend = False
+        try:
+            _supported_speakers = list(_model.get_supported_speakers())
+        except Exception:
+            _supported_speakers = ["sohee", "ryan", "aiden", "vivian", "serena", "uncle_fu", "dylan", "eric", "ono_anna"]
+
+    _loaded_model_id = model_id
+    backend_tag = "FasterQwen3TTS (CUDA Graphs)" if _using_faster_backend else "Qwen3TTS (Eager)"
+    print(f"[Server] Ready in {time.time() - t0:.1f}s! Backend: {backend_tag} | Speakers: {_supported_speakers}")
     return _model
 
 
 def resolve_speaker(name: str, gender: str, age_group: str, seed: int) -> str:
-    available = _supported_speakers or ["Sohee", "Ryan", "Aiden", "Vivian", "Serena", "Uncle_Fu", "Dylan", "Eric", "Ono_Anna"]
+    available = _supported_speakers or ["sohee", "ryan", "aiden", "vivian", "serena", "uncle_fu", "dylan", "eric", "ono_anna"]
     avail_lower = {s.lower(): s for s in available}
 
-    # Direct match if user passed an exact Qwen3 speaker name
     if name.lower() in avail_lower:
         return avail_lower[name.lower()]
 
@@ -179,7 +206,6 @@ def is_narration_request(speaker_name: str, segment_type: str) -> bool:
 
 
 def build_instruct(req: TtsRequest) -> Optional[str]:
-    # Lock narrator strictly to neutral studio voice (no variable emotion prompt drift)
     if is_narration_request(req.speaker, req.segment_type):
         return None
 
@@ -215,44 +241,66 @@ def synthesize_sync(
     if torch.cuda.is_available():
         torch.cuda.manual_seed_all(seed)
 
-    # Narrator uses ultra-low temperature + greedy subtalker to keep timbre/cadence identical across sentences.
-    # Characters keep moderate sampling so emotional acting stays expressive without drifting into another voice.
-    if locked_narrator:
-        gen_kwargs = {
-            "do_sample": True,
-            "temperature": 0.2,
-            "top_p": 0.65,
-            "top_k": 15,
-            "repetition_penalty": 1.08,
-            "subtalker_dosample": False,
-        }
-    else:
-        gen_kwargs = {
-            "do_sample": True,
-            "temperature": 0.55,
-            "top_p": 0.85,
-            "top_k": 30,
-            "repetition_penalty": 1.05,
-            "subtalker_dosample": True,
-            "subtalker_temperature": 0.45,
-            "subtalker_top_p": 0.8,
-        }
-
-    with torch.inference_mode():
+    if _using_faster_backend:
+        if locked_narrator:
+            gen_kwargs = {
+                "do_sample": True,
+                "temperature": 0.2,
+                "top_p": 0.65,
+                "top_k": 15,
+                "repetition_penalty": 1.08,
+            }
+        else:
+            gen_kwargs = {
+                "do_sample": True,
+                "temperature": 0.55,
+                "top_p": 0.85,
+                "top_k": 30,
+                "repetition_penalty": 1.05,
+            }
         wavs, sr = model.generate_custom_voice(
             text=text,
-            language="Korean",
             speaker=speaker,
+            language="Korean",
             instruct=instruct,
             **gen_kwargs,
         )
+    else:
+        if locked_narrator:
+            gen_kwargs = {
+                "do_sample": True,
+                "temperature": 0.2,
+                "top_p": 0.65,
+                "top_k": 15,
+                "repetition_penalty": 1.08,
+                "subtalker_dosample": False,
+            }
+        else:
+            gen_kwargs = {
+                "do_sample": True,
+                "temperature": 0.55,
+                "top_p": 0.85,
+                "top_k": 30,
+                "repetition_penalty": 1.05,
+                "subtalker_dosample": True,
+                "subtalker_temperature": 0.45,
+                "subtalker_top_p": 0.8,
+            }
+        with torch.inference_mode():
+            wavs, sr = model.generate_custom_voice(
+                text=text,
+                language="Korean",
+                speaker=speaker,
+                instruct=instruct,
+                **gen_kwargs,
+            )
+
     audio = np.asarray(wavs[0], dtype=np.float32)
     return wav_bytes_from_array(audio, int(sr))
 
 
 @app.on_event("startup")
 async def on_startup():
-    # Preload model on startup so the very first phone request is instant
     await asyncio.to_thread(load_model)
 
 
@@ -267,6 +315,7 @@ async def health():
     return {
         "ok": True,
         "gpu": gpu_name,
+        "backend": "faster-qwen3-tts (CUDA Graphs)" if _using_faster_backend else "qwen-tts (eager)",
         "free_vram_gb": free_gb,
         "total_vram_gb": total_gb,
         "model": _loaded_model_id,
@@ -290,7 +339,7 @@ async def synthesize_endpoint(req: TtsRequest):
     instruct = build_instruct(req)
 
     cache_key = hashlib.sha256(
-        f"v2|{_loaded_model_id}|{speaker}|{narrator_locked}|{req.seed}|{instruct or ''}|{text}".encode("utf-8")
+        f"v3|{_loaded_model_id}|{speaker}|{narrator_locked}|{req.seed}|{instruct or ''}|{text}".encode("utf-8")
     ).hexdigest()[:32]
     cache_file = _cache_dir / f"{cache_key}.wav"
 
@@ -324,13 +373,13 @@ async def openai_compatible_speech(req: OpenAiSpeechRequest):
     speaker = resolve_speaker(req.voice, "UNKNOWN", "ADULT", 100001)
     instruct = req.instructions.strip() or EMOTION_DIRECTIONS["차분"]
     async with _gpu_lock:
-        wav_bytes = await asyncio.to_thread(synthesize_sync, text, speaker, instruct, 100001)
+        wav_bytes = await asyncio.to_thread(synthesize_sync, text, speaker, instruct, 100001, False)
     return Response(content=wav_bytes, media_type="audio/wav")
 
 
 def print_lan_urls(port: int):
     print("\n============================================================")
-    print("  화산낭독 집 GPU 감정 TTS 서버 (Qwen3-TTS)")
+    print("  화산낭독 집 GPU 감정 TTS 서버 (Faster Qwen3-TTS · CUDA Graphs)")
     print("============================================================")
     try:
         hostname = socket.gethostname()

@@ -57,16 +57,16 @@ if errorlevel 1 (
     )
 )
 
-"%UV_EXE%" pip install --python .venv\Scripts\python.exe qwen-tts fastapi "uvicorn[standard]" soundfile numpy
+"%UV_EXE%" pip install --python .venv\Scripts\python.exe faster-qwen3-tts "transformers==5.15.1" fastapi "uvicorn[standard]" soundfile numpy
 if errorlevel 1 (
-    echo [오류] qwen-tts 및 서버 패키지 설치에 실패했습니다.
+    echo [오류] faster-qwen3-tts 및 서버 패키지 설치에 실패했습니다.
     pause
     exit /b 1
 )
 echo.
 
 echo [5/5] CUDA 동작 확인 및 방화벽 포트 8088 설정...
-.venv\Scripts\python.exe -c "import torch, qwen_tts; print('Torch:', torch.__version__, '| CUDA:', torch.cuda.is_available(), '| GPU:', torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'CPU')"
+.venv\Scripts\python.exe -c "import torch, faster_qwen3_tts; print('Torch:', torch.__version__, '| CUDA:', torch.cuda.is_available(), '| GPU:', torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'CPU', '| FasterQwen3TTS OK')"
 
 netsh advfirewall firewall show rule name="MountHua GPU TTS Server 8088" >nul 2>&1
 if errorlevel 1 (
