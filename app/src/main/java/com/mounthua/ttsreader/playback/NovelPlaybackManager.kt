@@ -99,7 +99,9 @@ class NovelPlaybackManager(
     private var openChapterJob: Job? = null
     private var analyzeJob: Job? = null
     private var nextChapterAnalyzeJob: Job? = null
+    private var nextChapterAudioJob: Job? = null
     private var prefetchingChapterKey: Pair<Long, Int>? = null
+    private var prefetchingAudioChapterKey: Pair<Long, Int>? = null
     private var sleepTimerJob: Job? = null
     private var progressTickerJob: Job? = null
 
@@ -237,6 +239,9 @@ class NovelPlaybackManager(
         pause()
         openChapterJob?.cancel()
         analyzeJob?.cancel()
+        nextChapterAudioJob?.cancel()
+        nextChapterAudioJob = null
+        prefetchingAudioChapterKey = null
 
         val targetKey = bookId to chapterIndex
         val joiningPrefetch = prefetchingChapterKey == targetKey && nextChapterAnalyzeJob?.isActive == true
@@ -504,11 +509,20 @@ class NovelPlaybackManager(
         val settings = settingsStore.current
 
         if (analyzeJob?.isActive == true) return
-        if (!canRunAutoAnalysis(settings)) return
 
         val nextIndex = chapter.chapterIndex + 1
         if (nextIndex >= book.totalChapters) {
             _state.update { it.copy(nextChapterPrefetchStatus = null) }
+            return
+        }
+
+        // If LLM auto-analysis is disabled or unavailable, still pre-synthesize next chapter's local/free audio
+        if (!canRunAutoAnalysis(settings)) {
+            scheduleNextChapterAudioPrefetch(
+                bookId = book.id,
+                nextChapterIndex = nextIndex,
+                currentChapterIndex = chapter.chapterIndex
+            )
             return
         }
 
@@ -533,6 +547,11 @@ class NovelPlaybackManager(
                     if (_state.value.book?.id == book.id && _state.value.chapter?.chapterIndex == chapter.chapterIndex) {
                         _state.update { it.copy(nextChapterPrefetchStatus = "다음 화 분석 완료") }
                     }
+                    scheduleNextChapterAudioPrefetch(
+                        bookId = book.id,
+                        nextChapterIndex = nextIndex,
+                        currentChapterIndex = chapter.chapterIndex
+                    )
                     return@launch
                 }
 
@@ -585,6 +604,11 @@ class NovelPlaybackManager(
                 reloadCharacters()
                 if (_state.value.book?.id == book.id && _state.value.chapter?.chapterIndex == chapter.chapterIndex) {
                     _state.update { it.copy(nextChapterPrefetchStatus = "다음 화 분석 완료") }
+                    scheduleNextChapterAudioPrefetch(
+                        bookId = book.id,
+                        nextChapterIndex = nextIndex,
+                        currentChapterIndex = chapter.chapterIndex
+                    )
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -596,6 +620,121 @@ class NovelPlaybackManager(
             } finally {
                 if (prefetchingChapterKey == targetKey) {
                     prefetchingChapterKey = null
+                }
+            }
+        }
+    }
+
+    /**
+     * Sequentially pre-synthesizes the next chapter's audio into the persistent WAV vault
+     * while the current chapter is being read, yielding whenever the active chapter needs TTS.
+     */
+    private fun scheduleNextChapterAudioPrefetch(
+        bookId: Long,
+        nextChapterIndex: Int,
+        currentChapterIndex: Int
+    ) {
+        val targetKey = bookId to nextChapterIndex
+        if (prefetchingAudioChapterKey == targetKey && nextChapterAudioJob?.isActive == true) {
+            return
+        }
+
+        val initialSettings = settingsStore.current
+        // For local Supertonic, skip until the local model is installed
+        if (initialSettings.engineMode == TtsEngineMode.SUPERTONIC && !ttsEngine.local.install.value.ready) {
+            return
+        }
+        // For Home GPU, skip if no server URL is configured
+        if (initialSettings.engineMode == TtsEngineMode.HOME_GPU && initialSettings.homeGpuUrl.isBlank()) {
+            return
+        }
+
+        nextChapterAudioJob?.cancel()
+        prefetchingAudioChapterKey = targetKey
+
+        nextChapterAudioJob = scope.launch {
+            try {
+                // Brief initial yield so the active chapter's own lookahead gets first priority
+                delay(1200L)
+
+                val nextChapter = withContext(Dispatchers.IO) {
+                    database.getChapter(bookId, nextChapterIndex)
+                } ?: return@launch
+
+                val nextSegments = withContext(Dispatchers.IO) {
+                    var segs = database.getSegments(nextChapter.id)
+                    if (segs.isEmpty()) {
+                        val rawSegs = NovelTextParser.splitChapterIntoSegments(nextChapter.rawText)
+                        val chars = database.getAllCharacters()
+                        segs = LocalSpeakerHeuristic.attributeSpeakers(nextChapter.id, rawSegs, chars)
+                        database.saveSegments(nextChapter.id, segs, markAnalyzed = false)
+                    }
+                    segs
+                }
+                if (nextSegments.isEmpty()) return@launch
+
+                // Local & Home GPU engines are free -> pre-synthesize entire next chapter.
+                // Paid cloud TTS engines -> pre-synthesize only first 2 lines to avoid unnecessary spend.
+                val maxToSynthesize = when (initialSettings.engineMode) {
+                    TtsEngineMode.SUPERTONIC,
+                    TtsEngineMode.ANDROID_TTS,
+                    TtsEngineMode.HOME_GPU -> nextSegments.size
+                    TtsEngineMode.GEMINI_TTS,
+                    TtsEngineMode.OPENAI_TTS -> 2.coerceAtMost(nextSegments.size)
+                }
+
+                for (i in 0 until maxToSynthesize) {
+                    if (!isActive) return@launch
+                    val stateNow = _state.value
+                    if (stateNow.book?.id != bookId || stateNow.chapter?.chapterIndex != currentChapterIndex) {
+                        return@launch
+                    }
+
+                    // Yield while foreground playback is actively synthesizing a line
+                    while (isActive && _state.value.isSynthesizing) {
+                        delay(400L)
+                    }
+
+                    val liveSettings = settingsStore.current
+                    if (liveSettings.engineMode != initialSettings.engineMode) {
+                        return@launch
+                    }
+
+                    _state.update {
+                        if (it.book?.id == bookId && it.chapter?.chapterIndex == currentChapterIndex) {
+                            it.copy(nextChapterPrefetchStatus = "다음 화 음성 준비 중... (${i + 1}/$maxToSynthesize)")
+                        } else it
+                    }
+
+                    val seg = nextSegments[i]
+                    val profile = getCharacterProfile(seg.speakerName)
+                    val outcome = ttsEngine.synthesize(
+                        segment = seg,
+                        profile = profile,
+                        settings = liveSettings,
+                        forceRegenerate = false
+                    )
+                    // Stop background prefetch if Home GPU fell back (e.g., user left home Wi-Fi)
+                    if (liveSettings.engineMode == TtsEngineMode.HOME_GPU && outcome.usedEngine != TtsEngineMode.HOME_GPU) {
+                        return@launch
+                    }
+
+                    // Gentle pacing so CPU/GPU stays responsive for current chapter controls
+                    delay(180L)
+                }
+
+                _state.update {
+                    if (it.book?.id == bookId && it.chapter?.chapterIndex == currentChapterIndex) {
+                        it.copy(nextChapterPrefetchStatus = "다음 화 음성 준비 완료")
+                    } else it
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Silent failure — never disturb active chapter playback
+            } finally {
+                if (prefetchingAudioChapterKey == targetKey) {
+                    prefetchingAudioChapterKey = null
                 }
             }
         }
@@ -1012,6 +1151,7 @@ class NovelPlaybackManager(
         openChapterJob?.cancel()
         analyzeJob?.cancel()
         nextChapterAnalyzeJob?.cancel()
+        nextChapterAudioJob?.cancel()
         sleepTimerJob?.cancel()
         progressTickerJob?.cancel()
         controllerFuture?.let { MediaController.releaseFuture(it) }
