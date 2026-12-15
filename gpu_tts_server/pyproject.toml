@@ -1,0 +1,12 @@
+[project]
+name = "mounthua-gpu-tts-server"
+version = "1.0.0"
+description = "Home GPU Korean Emotional TTS Server (Qwen3-TTS) for Mount Hua TTS Reader"
+requires-python = ">=3.10,<3.13"
+dependencies = [
+    "qwen-tts",
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.32.0",
+    "soundfile>=0.12.1",
+    "numpy>=1.26.0",
+]

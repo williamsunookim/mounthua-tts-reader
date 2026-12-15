@@ -10,3 +10,8 @@
 .cxx
 *.keystore
 *.jks
+gpu_tts_server/.venv/
+gpu_tts_server/__pycache__/
+gpu_tts_server/cache/
+gpu_tts_server/models/
+gpu_tts_server/test_output*.wav

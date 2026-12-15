@@ -899,6 +899,7 @@ class NovelPlaybackManager(
 
                 val engineLabel = when (outcome.usedEngine) {
                     TtsEngineMode.SUPERTONIC -> "Supertonic"
+                    TtsEngineMode.HOME_GPU -> "집 GPU (Qwen3)"
                     TtsEngineMode.GEMINI_TTS -> "Gemini AI"
                     TtsEngineMode.OPENAI_TTS -> "OpenAI TTS"
                     TtsEngineMode.ANDROID_TTS -> "기기 TTS"
@@ -955,7 +956,7 @@ class NovelPlaybackManager(
         val seg = _state.value.segments.getOrNull(segmentIndex)
         val speaker = seg?.speakerName.orEmpty()
         val profile = getCharacterProfile(speaker)
-        return "$chapterId|$segmentIndex|${ttsEngine.local.install.value.ready}|${settings.engineMode}|${settings.geminiDrama}|${settings.geminiApiKey.isNotBlank()}|${settings.ttsModel}|${settings.openAiTtsModel}|${settings.lockVoiceConsistency}|${profile.geminiVoice}|${profile.openaiVoice}|${profile.voiceSeed}|${profile.androidPitch}|${profile.androidRate}|${seg?.emotion}"
+        return "$chapterId|$segmentIndex|${settings.homeGpuUrl}|${ttsEngine.local.install.value.ready}|${settings.engineMode}|${settings.geminiDrama}|${settings.geminiApiKey.isNotBlank()}|${settings.ttsModel}|${settings.openAiTtsModel}|${settings.lockVoiceConsistency}|${profile.geminiVoice}|${profile.openaiVoice}|${profile.voiceSeed}|${profile.androidPitch}|${profile.androidRate}|${seg?.emotion}"
     }
 
     private fun saveProgressNow() {

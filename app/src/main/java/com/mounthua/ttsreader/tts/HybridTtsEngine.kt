@@ -23,6 +23,7 @@ data class SynthesisOutcome(
 class HybridTtsEngine(
     private val geminiTtsClient: GeminiTtsClient,
     private val openAiTtsClient: OpenAiTtsClient,
+    val homeGpuTtsClient: HomeGpuTtsClient,
     private val chatGptOAuthManager: ChatGptOAuthManager,
     private val androidTts: AndroidTtsSynthesizer,
     val local: LocalSpeech,
@@ -115,6 +116,39 @@ class HybridTtsEngine(
                         "기기 TTS 전환 · ${e.message?.take(65)}")
                 }
             }
+            TtsEngineMode.HOME_GPU -> {
+                try {
+                    val file = homeGpuTtsClient.synthesizeToWav(
+                        rawBaseUrl = settings.homeGpuUrl,
+                        segment = segment,
+                        profile = profile,
+                        lockVoiceConsistency = settings.lockVoiceConsistency,
+                        forceRegenerate = forceRegenerate
+                    )
+                    SynthesisOutcome(audioFile = file, usedEngine = TtsEngineMode.HOME_GPU)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (!settings.autoFallbackToAndroid) throw e
+                    // Prefer offline Supertonic 2 if installed, otherwise Android TTS
+                    if (local.install.value.ready) {
+                        val file = local.speak(segment, profile, forceRegenerate)
+                        SynthesisOutcome(
+                            audioFile = file,
+                            usedEngine = TtsEngineMode.SUPERTONIC,
+                            fallbackReason = "집 GPU 미연결 → 로컬 Supertonic 전환 (${e.message?.take(45)})"
+                        )
+                    } else {
+                        val file = androidTts.synthesizeToWav(segment, profile)
+                        SynthesisOutcome(
+                            audioFile = file,
+                            usedEngine = TtsEngineMode.ANDROID_TTS,
+                            fallbackReason = "집 GPU 미연결 → 기기 TTS 전환 (${e.message?.take(45)})"
+                        )
+                    }
+                }
+            }
+
             TtsEngineMode.GEMINI_TTS -> {
                 if (settings.geminiApiKey.isBlank()) {
                     val file = androidTts.synthesizeToWav(segment, profile)
@@ -202,7 +236,7 @@ class HybridTtsEngine(
         profile: CharacterProfile,
         settings: AppSettings
     ): String {
-        return "${settings.geminiDrama}|${settings.geminiApiKey.isNotBlank()}|${local.install.value.ready}|${settings.engineMode}|${settings.ttsModel}|${settings.openAiTtsModel}|${settings.lockVoiceConsistency}|${"%.2f".format(settings.ttsTemperature)}|${profile.name}|${profile.geminiVoice}|${profile.openaiVoice}|${profile.voiceSeed}|${profile.androidPitch}|${profile.androidRate}|${segment.chapterId}|${segment.segmentIndex}|${segment.emotion}|${segment.text.hashCode()}"
+        return "${settings.homeGpuUrl}|${settings.geminiDrama}|${settings.geminiApiKey.isNotBlank()}|${local.install.value.ready}|${settings.engineMode}|${settings.ttsModel}|${settings.openAiTtsModel}|${settings.lockVoiceConsistency}|${"%.2f".format(settings.ttsTemperature)}|${profile.name}|${profile.geminiVoice}|${profile.openaiVoice}|${profile.voiceSeed}|${profile.androidPitch}|${profile.androidRate}|${segment.chapterId}|${segment.segmentIndex}|${segment.emotion}|${segment.text.hashCode()}"
     }
 
     fun release() {

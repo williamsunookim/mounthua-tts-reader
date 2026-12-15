@@ -34,6 +34,7 @@ class SettingsStore(context: Context) {
             geminiApiKey = prefs.getString(KEY_API_KEY, "") ?: "",
             engineMode = runCatching { TtsEngineMode.valueOf(engineName) }
                 .getOrDefault(TtsEngineMode.SUPERTONIC),
+            homeGpuUrl = prefs.getString("home_gpu_url", "").orEmpty(),
             geminiDrama = prefs.getBoolean("gemini_drama", false),
             autoFallbackToAndroid = prefs.getBoolean(KEY_AUTO_FALLBACK, true),
             analysisModel = prefs.getString(KEY_ANALYSIS_MODEL, "gemini-2.5-flash") ?: "gemini-2.5-flash",
@@ -79,6 +80,7 @@ class SettingsStore(context: Context) {
             .putString(KEY_OPENAI_API_KEY, updated.openAiApiKey.trim())
             .putString(KEY_API_KEY, updated.geminiApiKey.trim())
             .putBoolean("gemini_drama", updated.geminiDrama)
+            .putString("home_gpu_url", updated.homeGpuUrl.trim().trimEnd('/'))
             .putString(KEY_ENGINE_MODE, updated.engineMode.name)
             .putBoolean(KEY_AUTO_FALLBACK, updated.autoFallbackToAndroid)
             .putString(KEY_ANALYSIS_MODEL, updated.analysisModel.trim())

@@ -63,6 +63,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _apiTestResult = MutableStateFlow<String?>(null)
     val apiTestResult: StateFlow<String?> = _apiTestResult.asStateFlow()
 
+    private val _homeGpuTestResult = MutableStateFlow<String?>(null)
+    val homeGpuTestResult: StateFlow<String?> = _homeGpuTestResult.asStateFlow()
+
     private val _isTestingApi = MutableStateFlow(false)
     val isTestingApi: StateFlow<Boolean> = _isTestingApi.asStateFlow()
 
@@ -272,10 +275,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun cycleEngineQuick() {
         val next = when (settings.value.engineMode) {
+            TtsEngineMode.SUPERTONIC -> TtsEngineMode.HOME_GPU
+            TtsEngineMode.HOME_GPU -> TtsEngineMode.GEMINI_TTS
             TtsEngineMode.GEMINI_TTS -> TtsEngineMode.OPENAI_TTS
             TtsEngineMode.OPENAI_TTS -> TtsEngineMode.ANDROID_TTS
             TtsEngineMode.ANDROID_TTS -> TtsEngineMode.SUPERTONIC
-            TtsEngineMode.SUPERTONIC -> TtsEngineMode.GEMINI_TTS
         }
         settingsStore.update { it.copy(engineMode = next) }
     }
@@ -361,6 +365,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             } catch (e: Exception) {
                 _chatGptStatusMessage.value = "연결 실패: ${e.message}"
             }
+            _isTestingApi.value = false
+        }
+    }
+
+    fun testHomeGpuConnection() {
+        val url = settings.value.homeGpuUrl
+        viewModelScope.launch {
+            _isTestingApi.value = true
+            _homeGpuTestResult.value = "연결 확인 중..."
+            val result = app.hybridTtsEngine.homeGpuTtsClient.testConnection(url)
+            _homeGpuTestResult.value = result.fold(
+                onSuccess = { it },
+                onFailure = { "연결 실패: ${it.message}" }
+            )
             _isTestingApi.value = false
         }
     }

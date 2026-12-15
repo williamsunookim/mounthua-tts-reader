@@ -246,6 +246,7 @@ fun ReaderScreen(
                     ) {
                         val engineText = when (settings.engineMode) {
                             TtsEngineMode.SUPERTONIC -> "Supertonic · 로컬"
+                            TtsEngineMode.HOME_GPU -> "집 GPU · 감정"
                             TtsEngineMode.GEMINI_TTS -> "Gemini AI 보이스"
                             TtsEngineMode.OPENAI_TTS -> "OpenAI 보이스"
                             TtsEngineMode.ANDROID_TTS -> "기기 TTS (무료)"
@@ -850,6 +851,8 @@ private fun IosPlayerDeck(
                     val desc = when (used) {
                         TtsEngineMode.SUPERTONIC ->
                             "Supertonic · ${currentProfile?.let { com.mounthua.ttsreader.tts.localVoice(it) }.orEmpty()} · 기기 내 합성"
+                        TtsEngineMode.HOME_GPU ->
+                            "집 GPU (Qwen3-TTS · 감정 연기 · seed ${currentProfile?.voiceSeed}) · 길게 눌러 재녹음"
                         TtsEngineMode.GEMINI_TTS ->
                             "Gemini AI (${currentProfile?.geminiVoice} · seed ${currentProfile?.voiceSeed}) · 길게 눌러 재녹음/화자변경"
                         TtsEngineMode.OPENAI_TTS ->

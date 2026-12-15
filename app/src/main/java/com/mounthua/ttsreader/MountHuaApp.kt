@@ -9,6 +9,7 @@ import com.mounthua.ttsreader.tts.AndroidTtsSynthesizer
 import com.mounthua.ttsreader.tts.AudioCacheManager
 import com.mounthua.ttsreader.tts.GeminiDialogueAnalyzer
 import com.mounthua.ttsreader.tts.GeminiTtsClient
+import com.mounthua.ttsreader.tts.HomeGpuTtsClient
 import com.mounthua.ttsreader.tts.HybridTtsEngine
 import com.mounthua.ttsreader.tts.OpenAiDialogueAnalyzer
 import com.mounthua.ttsreader.tts.OpenAiTtsClient
@@ -44,11 +45,13 @@ class MountHuaApp : Application() {
 
         val geminiTts = GeminiTtsClient(audioCache)
         val openAiTts = OpenAiTtsClient(audioCache)
+        val homeGpuTts = HomeGpuTtsClient(audioCache)
         val androidTts = AndroidTtsSynthesizer(this, audioCache)
         hybridTtsEngine = HybridTtsEngine(
             local = com.mounthua.ttsreader.tts.LocalSpeech(this, audioCache),
             geminiTtsClient = geminiTts,
             openAiTtsClient = openAiTts,
+            homeGpuTtsClient = homeGpuTts,
             chatGptOAuthManager = chatGptOAuthManager,
             androidTts = androidTts,
             cache = audioCache

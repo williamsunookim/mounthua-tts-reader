@@ -69,6 +69,7 @@ fun SettingsScreen(
     val isSigningIn by viewModel.isSigningInChatGpt.collectAsState()
     val chatGptStatus by viewModel.chatGptStatusMessage.collectAsState()
     val apiTestResult by viewModel.apiTestResult.collectAsState()
+    val homeGpuTestResult by viewModel.homeGpuTestResult.collectAsState()
     val isTestingApi by viewModel.isTestingApi.collectAsState()
     val cacheSizeBytes by viewModel.cacheSizeBytes.collectAsState()
     val context = LocalContext.current
@@ -384,14 +385,50 @@ fun SettingsScreen(
             ) {
                 IosSegmentedControl(
                     options = listOf(
-                        TtsEngineMode.SUPERTONIC to "로컬 AI",
+                        TtsEngineMode.SUPERTONIC to "로컬",
+                        TtsEngineMode.HOME_GPU to "집 GPU",
                         TtsEngineMode.GEMINI_TTS to "Gemini",
                         TtsEngineMode.OPENAI_TTS to "OpenAI",
-                        TtsEngineMode.ANDROID_TTS to "기기 TTS"
+                        TtsEngineMode.ANDROID_TTS to "기기"
                     ),
                     selected = settings.engineMode,
                     onSelect = { mode -> viewModel.updateSettings { it.copy(engineMode = mode) } }
                 )
+
+                if (settings.engineMode == TtsEngineMode.HOME_GPU) {
+                    Text("집 PC GPU · Qwen3-TTS 한국어 감정 연기", fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "집 PC에서 gpu_tts_server\\start_server.bat 실행 후 표시된 주소(예: http://192.168.0.10:8088)를 입력하세요. 집 밖에서는 자동으로 로컬/기기 TTS로 전환됩니다.",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = settings.homeGpuUrl,
+                        onValueChange = { u -> viewModel.updateSettings { it.copy(homeGpuUrl = u) } },
+                        label = { Text("집 GPU 서버 주소 (http://IP:8088)") },
+                        placeholder = { Text("http://192.168.0.10:8088") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(
+                            onClick = { viewModel.testHomeGpuConnection() },
+                            enabled = !isTestingApi && settings.homeGpuUrl.isNotBlank()
+                        ) {
+                            Text("집 GPU 연결 테스트", fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.secondary)
+                        }
+                        homeGpuTestResult?.let { msg ->
+                            Text(
+                                text = msg,
+                                fontSize = 12.sp,
+                                color = if (msg.startsWith("연결 성공")) MaterialTheme.colorScheme.tertiary
+                                else MaterialTheme.colorScheme.error,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
 
                 if (settings.engineMode == TtsEngineMode.SUPERTONIC) {
                     val local = viewModel.localSpeech

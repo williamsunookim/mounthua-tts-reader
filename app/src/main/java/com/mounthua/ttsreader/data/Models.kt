@@ -26,6 +26,7 @@ enum class LlmProvider {
 
 enum class TtsEngineMode {
     SUPERTONIC,
+    HOME_GPU,
     GEMINI_TTS,
     OPENAI_TTS,
     ANDROID_TTS
@@ -116,6 +117,7 @@ data class AppSettings(
     val openAiApiKey: String = "",
     val geminiApiKey: String = "",
     val engineMode: TtsEngineMode = TtsEngineMode.SUPERTONIC,
+    val homeGpuUrl: String = "",
     val geminiDrama: Boolean = false,
     val autoFallbackToAndroid: Boolean = true,
     val analysisModel: String = "gemini-2.5-flash",

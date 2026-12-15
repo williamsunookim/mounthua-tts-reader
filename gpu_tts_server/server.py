@@ -1,0 +1,301 @@
+import asyncio
+import hashlib
+import io
+import os
+import socket
+import time
+from pathlib import Path
+from typing import Optional
+
+import numpy as np
+import soundfile as sf
+import torch
+import uvicorn
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import Response
+from huggingface_hub import snapshot_download
+from pydantic import BaseModel
+from qwen_tts import Qwen3TTSModel
+
+MODEL_06B = "Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice"
+MODEL_17B = "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice"
+
+EMOTION_DIRECTIONS = {
+    "차분": "차분하고 안정적인 어조로 자연스럽게 말해줘.",
+    "능청": "능청스럽고 장난기 넘치며 여유롭게 비웃듯 말해줘.",
+    "분노": "강하게 분노하고 격앙된 목소리로 힘차게 외치듯 말해줘.",
+    "냉정": "감정 기복 없이 차갑고 건조하며 짧고 단호하게 말해줘.",
+    "당황": "당황하고 어이없어하며 말투가 살짝 다급하게 말해줘.",
+    "호쾌": "시원시원하고 기운 넘치며 호탕한 청년 톤으로 말해줘.",
+    "슬픔": "낮고 가라앉은 목소리로 애절하고 먹먹한 슬픔을 담아 말해줘.",
+    "긴박": "위급하고 긴장감이 가득한 빠른 호흡으로 급박하게 말해줘.",
+    "온화": "따뜻하고 인자하며 여유롭고 부드러운 어조로 말해줘.",
+    "속삭임": "아주 낮고 은밀하게 속삭이듯 작은 목소리로 말해줘.",
+}
+
+# Preferred Qwen3-TTS speaker mapping for Mount Hua characters
+CHARACTER_SPEAKER_MAP = {
+    "나레이터": "Ryan",
+    "청명": "Dylan",
+    "백천": "Aiden",
+    "유이설": "Sohee",
+    "윤종": "Eric",
+    "조걸": "Dylan",
+    "현종": "Uncle_Fu",
+    "현영": "Uncle_Fu",
+    "현상": "Uncle_Fu",
+    "당소소": "Vivian",
+    "혜연": "Aiden",
+    "당군악": "Uncle_Fu",
+    "임소병": "Eric",
+    "장일소": "Ryan",
+    "백상": "Aiden",
+    "남자 단역": "Eric",
+    "여자 단역": "Serena",
+    "노인 단역": "Uncle_Fu",
+}
+
+
+class TtsRequest(BaseModel):
+    text: str
+    speaker: str = "나레이터"
+    gender: str = "UNKNOWN"
+    age_group: str = "ADULT"
+    emotion: str = "차분"
+    acting_prompt: str = ""
+    segment_type: str = "DIALOGUE"
+    seed: int = 100001
+    speed: float = 1.0
+    force_regenerate: bool = False
+
+
+class OpenAiSpeechRequest(BaseModel):
+    model: str = "qwen3-tts"
+    input: str
+    voice: str = "Ryan"
+    instructions: str = ""
+    response_format: str = "wav"
+
+
+app = FastAPI(title="Mount Hua Home GPU Emotional TTS Server (Qwen3-TTS)")
+
+_model: Optional[Qwen3TTSModel] = None
+_loaded_model_id: str = ""
+_supported_speakers: list[str] = []
+_gpu_lock = asyncio.Lock()
+_cache_dir = Path(__file__).parent / "cache"
+_cache_dir.mkdir(parents=True, exist_ok=True)
+
+
+def pick_model_id() -> str:
+    requested = os.environ.get("QWEN_TTS_MODEL", "auto").strip()
+    if requested.lower() == "0.6b":
+        return MODEL_06B
+    if requested.lower() == "1.7b":
+        return MODEL_17B
+    if requested.lower() != "auto" and "/" in requested:
+        return requested
+
+    if torch.cuda.is_available():
+        free_bytes, total_bytes = torch.cuda.mem_get_info()
+        free_gb = free_bytes / (1024 ** 3)
+        print(f"[GPU] {torch.cuda.get_device_name(0)} | Free VRAM: {free_gb:.2f} GB / {total_bytes / (1024 ** 3):.2f} GB")
+        if free_gb >= 5.2:
+            return MODEL_17B
+        print("[GPU] Free VRAM < 5.2 GB -> auto-selecting Qwen3-TTS 0.6B-CustomVoice for smooth operation.")
+        return MODEL_06B
+    return MODEL_06B
+
+
+def load_model() -> Qwen3TTSModel:
+    global _model, _loaded_model_id, _supported_speakers
+    if _model is not None:
+        return _model
+
+    model_id = pick_model_id()
+    device = "cuda:0" if torch.cuda.is_available() else "cpu"
+    dtype = torch.bfloat16 if (device.startswith("cuda") and torch.cuda.is_bf16_supported()) else torch.float32
+    print(f"[Server] Loading {model_id} on {device} (dtype={dtype})...")
+    t0 = time.time()
+
+    load_kwargs = {
+        "device_map": device,
+        "dtype": dtype,
+    }
+    # Use PyTorch native SDPA attention on Windows (fast, no flash-attn wheel needed)
+    if device.startswith("cuda"):
+        load_kwargs["attn_implementation"] = "sdpa"
+
+    # Download full snapshot directly into local_dir (avoids Windows symlink issues & stale HF OAuth tokens)
+    os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
+    local_dir = Path(__file__).parent / "models" / model_id.split("/")[-1]
+    local_dir.mkdir(parents=True, exist_ok=True)
+    local_snapshot = snapshot_download(
+        repo_id=model_id,
+        local_dir=str(local_dir),
+        token=os.environ.get("HF_TOKEN") or False,
+        max_workers=4,
+    )
+    _model = Qwen3TTSModel.from_pretrained(local_snapshot, **load_kwargs)
+    _loaded_model_id = model_id
+    try:
+        _supported_speakers = list(_model.get_supported_speakers())
+    except Exception:
+        _supported_speakers = ["Sohee", "Ryan", "Aiden", "Vivian", "Serena", "Uncle_Fu", "Dylan", "Eric", "Ono_Anna"]
+
+    print(f"[Server] Ready in {time.time() - t0:.1f}s! Supported speakers: {_supported_speakers}")
+    return _model
+
+
+def resolve_speaker(name: str, gender: str, age_group: str, seed: int) -> str:
+    available = _supported_speakers or ["Sohee", "Ryan", "Aiden", "Vivian", "Serena", "Uncle_Fu", "Dylan", "Eric", "Ono_Anna"]
+    avail_lower = {s.lower(): s for s in available}
+
+    # Direct match if user passed an exact Qwen3 speaker name
+    if name.lower() in avail_lower:
+        return avail_lower[name.lower()]
+
+    preferred = CHARACTER_SPEAKER_MAP.get(name)
+    if preferred and preferred.lower() in avail_lower:
+        return avail_lower[preferred.lower()]
+
+    female_pool = [s for s in ["Sohee", "Vivian", "Serena", "Ono_Anna"] if s.lower() in avail_lower]
+    elder_pool = [s for s in ["Uncle_Fu", "Ryan"] if s.lower() in avail_lower]
+    male_pool = [s for s in ["Ryan", "Aiden", "Dylan", "Eric", "Uncle_Fu"] if s.lower() in avail_lower]
+
+    g = gender.upper()
+    a = age_group.upper()
+    if g == "FEMALE" and female_pool:
+        return avail_lower[female_pool[abs(seed) % len(female_pool)].lower()]
+    if a == "ELDER" and elder_pool:
+        return avail_lower[elder_pool[abs(seed) % len(elder_pool)].lower()]
+    if male_pool:
+        return avail_lower[male_pool[abs(seed) % len(male_pool)].lower()]
+    return available[0]
+
+
+def build_instruct(req: TtsRequest) -> str:
+    emotion_key = req.emotion.strip()
+    emotion_cue = EMOTION_DIRECTIONS.get(emotion_key)
+    if not emotion_cue:
+        emotion_cue = f"{emotion_key} 감정을 담아 한국어로 자연스럽게 말해줘." if emotion_key else EMOTION_DIRECTIONS["차분"]
+
+    parts = []
+    if req.acting_prompt.strip():
+        parts.append(req.acting_prompt.strip())
+    parts.append(emotion_cue)
+    if req.segment_type.upper() == "THOUGHT":
+        parts.append("속마음 독백이므로 낮고 은밀하게 혼잣말하듯 발화해줘.")
+    elif req.segment_type.upper() == "NARRATION":
+        parts.append("무협 오디오북 해설자처럼 차분하고 몰입감 있게 읽어줘.")
+    return " ".join(parts)
+
+
+def wav_bytes_from_array(audio: np.ndarray, sample_rate: int) -> bytes:
+    buf = io.BytesIO()
+    sf.write(buf, audio, sample_rate, format="WAV", subtype="PCM_16")
+    return buf.getvalue()
+
+
+def synthesize_sync(text: str, speaker: str, instruct: str, seed: int) -> bytes:
+    model = load_model()
+    torch.manual_seed(seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed)
+
+    with torch.inference_mode():
+        wavs, sr = model.generate_custom_voice(
+            text=text,
+            language="Korean",
+            speaker=speaker,
+            instruct=instruct,
+        )
+    audio = np.asarray(wavs[0], dtype=np.float32)
+    return wav_bytes_from_array(audio, int(sr))
+
+
+@app.on_event("startup")
+async def on_startup():
+    # Preload model on startup so the very first phone request is instant
+    await asyncio.to_thread(load_model)
+
+
+@app.get("/health")
+async def health():
+    gpu_name = torch.cuda.get_device_name(0) if torch.cuda.is_available() else "CPU"
+    free_gb, total_gb = (0.0, 0.0)
+    if torch.cuda.is_available():
+        f, t = torch.cuda.mem_get_info()
+        free_gb = round(f / (1024 ** 3), 2)
+        total_gb = round(t / (1024 ** 3), 2)
+    return {
+        "ok": True,
+        "gpu": gpu_name,
+        "free_vram_gb": free_gb,
+        "total_vram_gb": total_gb,
+        "model": _loaded_model_id,
+        "speakers": _supported_speakers,
+    }
+
+
+@app.post("/v1/tts")
+async def synthesize_endpoint(req: TtsRequest):
+    text = req.text.strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="text is empty")
+
+    speaker = resolve_speaker(req.speaker, req.gender, req.age_group, req.seed)
+    instruct = build_instruct(req)
+
+    cache_key = hashlib.sha256(
+        f"{_loaded_model_id}|{speaker}|{req.seed}|{instruct}|{text}".encode("utf-8")
+    ).hexdigest()[:32]
+    cache_file = _cache_dir / f"{cache_key}.wav"
+
+    if not req.force_regenerate and cache_file.is_file() and cache_file.stat().st_size > 44:
+        return Response(content=cache_file.read_bytes(), media_type="audio/wav")
+
+    effective_seed = req.seed if not req.force_regenerate else (req.seed + int(time.time() * 1000) % 997 + 1)
+
+    async with _gpu_lock:
+        t0 = time.time()
+        wav_bytes = await asyncio.to_thread(synthesize_sync, text, speaker, instruct, effective_seed)
+        elapsed = time.time() - t0
+        print(f"[TTS] {req.speaker}({speaker}) | {req.emotion} | {len(text)}자 | {elapsed:.2f}s")
+
+    cache_file.write_bytes(wav_bytes)
+    return Response(content=wav_bytes, media_type="audio/wav")
+
+
+@app.post("/v1/audio/speech")
+async def openai_compatible_speech(req: OpenAiSpeechRequest):
+    text = req.input.strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="input is empty")
+    speaker = resolve_speaker(req.voice, "UNKNOWN", "ADULT", 100001)
+    instruct = req.instructions.strip() or EMOTION_DIRECTIONS["차분"]
+    async with _gpu_lock:
+        wav_bytes = await asyncio.to_thread(synthesize_sync, text, speaker, instruct, 100001)
+    return Response(content=wav_bytes, media_type="audio/wav")
+
+
+def print_lan_urls(port: int):
+    print("\n============================================================")
+    print("  화산낭독 집 GPU 감정 TTS 서버 (Qwen3-TTS)")
+    print("============================================================")
+    try:
+        hostname = socket.gethostname()
+        ips = socket.gethostbyname_ex(hostname)[2]
+        for ip in ips:
+            if not ip.startswith("127."):
+                print(f"  갤럭시 앱에 입력할 주소:  http://{ip}:{port}")
+    except Exception:
+        pass
+    print(f"  로컬 테스트 주소:        http://127.0.0.1:{port}/health")
+    print("============================================================\n")
+
+
+if __name__ == "__main__":
+    port = int(os.environ.get("PORT", "8088"))
+    print_lan_urls(port)
+    uvicorn.run(app, host="0.0.0.0", port=port, log_level="info")
