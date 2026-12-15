@@ -127,6 +127,7 @@ data class AppSettings(
     val lockVoiceConsistency: Boolean = true,
     val playbackSpeed: Float = 1.0f,
     val prefetchCount: Int = 2,
+    val preRenderWholeChapter: Boolean = true,
     val autoAnalyzeOnOpen: Boolean = true,
     val darkTheme: Boolean = true
 )

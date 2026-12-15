@@ -99,6 +99,16 @@ class AndroidTtsSynthesizer(
         return tts ?: throw IllegalStateException("Android TTS 엔진이 준비되지 않았습니다.")
     }
 
+    fun isCached(segment: DialogueSegment, profile: CharacterProfile): Boolean {
+        val spokenText = GeminiTtsClient.cleanTextForSpeech(segment.text)
+        if (spokenText.isBlank()) return false
+        val thoughtPitchAdjust = if (segment.segmentType == SegmentType.THOUGHT) 0.96f else 1.0f
+        val pitch = (profile.androidPitch * thoughtPitchAdjust).coerceIn(0.6f, 1.5f)
+        val rate = profile.androidRate.coerceIn(0.65f, 1.5f)
+        val cacheKey = "android|${profile.gender}|${"%.2f".format(pitch)}|${"%.2f".format(rate)}|$spokenText"
+        return cache.getExisting(cacheKey) != null
+    }
+
     suspend fun synthesizeToWav(
         segment: DialogueSegment,
         profile: CharacterProfile

@@ -290,6 +290,80 @@ fun ReaderScreen(
             }
         }
 
+        // Full-chapter pre-render progress banner (Apple HIG style)
+        if (state.isPreparingChapterAudio) {
+            val total = state.chapterAudioProgressTotal.coerceAtLeast(1)
+            val done = state.chapterAudioProgressDone.coerceIn(0, total)
+            val ratio = done.toFloat() / total.toFloat()
+            Surface(
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                tonalElevation = 0.dp
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(15.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "무끊김 재생을 위해 현재 화 음성 생성 중... ($done/$total)",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    LinearProgressIndicator(
+                        progress = { ratio },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(2.dp)),
+                        color = MaterialTheme.colorScheme.primary,
+                        trackColor = MaterialTheme.colorScheme.surfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        TextButton(
+                            onClick = { viewModel.playbackManager.cancelChapterAudioPreparation() },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
+                        ) {
+                            Text("중지", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        if (done >= 1) {
+                            Spacer(Modifier.width(6.dp))
+                            Surface(
+                                onClick = { viewModel.playbackManager.playNowWhilePreparing() },
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.primary
+                            ) {
+                                Text(
+                                    text = "지금 바로 듣기",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color.White,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // Subtle status/error toast strip
         val bannerText = when {
             state.isAnalyzingChapter -> state.analysisProgress
@@ -367,7 +441,7 @@ fun ReaderScreen(
                 characters[seg.speakerName] ?: MountHuaPresets.defaultCharacters.first()
             },
             isPlaying = state.isPlaying,
-            isSynthesizing = state.isSynthesizing,
+            isSynthesizing = state.isSynthesizing || state.isPreparingChapterAudio,
             activeEngineUsed = state.activeEngineUsed,
             playbackSpeed = settings.playbackSpeed,
             positionMs = state.currentPositionMs,

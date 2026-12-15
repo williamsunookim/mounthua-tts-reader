@@ -43,6 +43,33 @@ class HomeGpuTtsClient(
         }
     }
 
+    fun buildCacheKey(
+        rawBaseUrl: String,
+        segment: DialogueSegment,
+        profile: CharacterProfile,
+        lockVoiceConsistency: Boolean = true
+    ): String? {
+        val baseUrl = normalizeUrl(rawBaseUrl)
+        val spokenText = GeminiTtsClient.cleanTextForSpeech(segment.text)
+        if (baseUrl.isBlank() || spokenText.isBlank()) return null
+        val normalizedEmotion = GeminiTtsClient.normalizeEmotion(segment.emotion)
+        val anchor = profile.actingPrompt.ifBlank { profile.personality }
+        val actingForRequest = if (lockVoiceConsistency) anchor else {
+            listOf(anchor, segment.actingNote).filter { it.isNotBlank() }.joinToString(". ")
+        }
+        return "homegpu|$baseUrl|${profile.name}|${profile.voiceSeed}|$normalizedEmotion|$actingForRequest|${segment.segmentType}|$spokenText"
+    }
+
+    fun isCached(
+        rawBaseUrl: String,
+        segment: DialogueSegment,
+        profile: CharacterProfile,
+        lockVoiceConsistency: Boolean = true
+    ): Boolean {
+        val key = buildCacheKey(rawBaseUrl, segment, profile, lockVoiceConsistency) ?: return false
+        return cache.getExisting(key) != null
+    }
+
     suspend fun synthesizeToWav(
         rawBaseUrl: String,
         segment: DialogueSegment,
@@ -62,7 +89,7 @@ class HomeGpuTtsClient(
             listOf(anchor, segment.actingNote).filter { it.isNotBlank() }.joinToString(". ")
         }
 
-        val cacheKey = "homegpu|$baseUrl|${profile.name}|${profile.voiceSeed}|$normalizedEmotion|$actingForRequest|${segment.segmentType}|$spokenText"
+        val cacheKey = buildCacheKey(rawBaseUrl, segment, profile, lockVoiceConsistency)!!
         if (forceRegenerate) {
             cache.remove(cacheKey)
         } else {

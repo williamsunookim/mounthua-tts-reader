@@ -59,6 +59,9 @@ data class PlaybackUiState(
     val currentSegmentIndex: Int = 0,
     val isPlaying: Boolean = false,
     val isSynthesizing: Boolean = false,
+    val isPreparingChapterAudio: Boolean = false,
+    val chapterAudioProgressDone: Int = 0,
+    val chapterAudioProgressTotal: Int = 0,
     val isAnalyzingChapter: Boolean = false,
     val analysisProgress: String = "",
     val nextChapterPrefetchStatus: String? = null,
@@ -97,6 +100,7 @@ class NovelPlaybackManager(
 
     private var activeLoadJob: Job? = null
     private var openChapterJob: Job? = null
+    private var prepareChapterAudioJob: Job? = null
     private var analyzeJob: Job? = null
     private var nextChapterAnalyzeJob: Job? = null
     private var nextChapterAudioJob: Job? = null
@@ -238,6 +242,8 @@ class NovelPlaybackManager(
     ) {
         pause()
         openChapterJob?.cancel()
+        prepareChapterAudioJob?.cancel()
+        prepareChapterAudioJob = null
         analyzeJob?.cancel()
         nextChapterAudioJob?.cancel()
         nextChapterAudioJob = null
@@ -335,7 +341,15 @@ class NovelPlaybackManager(
                 analyzeCurrentChapter(resumePlayAfter = autoPlay)
             } else {
                 if (autoPlay && loadedSegments.isNotEmpty()) {
-                    playSegmentAt(clampedIndex, initialPositionMs = positionMs)
+                    if (shouldPreRenderChapter(settings)) {
+                        prepareCurrentChapterAudio(
+                            startSegmentIndex = clampedIndex,
+                            initialPositionMs = positionMs,
+                            autoPlayWhenDone = true
+                        )
+                    } else {
+                        playSegmentAt(clampedIndex, initialPositionMs = positionMs)
+                    }
                 } else {
                     scheduleNextChapterAnalysis(delayMs = 1500L)
                 }
@@ -430,7 +444,15 @@ class NovelPlaybackManager(
                 }
 
                 if (resumePlayAfter) {
-                    playSegmentAt(_state.value.currentSegmentIndex)
+                    if (shouldPreRenderChapter(settingsStore.current)) {
+                        prepareCurrentChapterAudio(
+                            startSegmentIndex = _state.value.currentSegmentIndex,
+                            initialPositionMs = _state.value.currentPositionMs,
+                            autoPlayWhenDone = true
+                        )
+                    } else {
+                        playSegmentAt(_state.value.currentSegmentIndex)
+                    }
                 } else {
                     scheduleNextChapterAnalysis(delayMs = if (desiredPlaying || _state.value.isPlaying) 0L else 1200L)
                 }
@@ -740,12 +762,174 @@ class NovelPlaybackManager(
         }
     }
 
+    private fun shouldPreRenderChapter(settings: com.mounthua.ttsreader.data.AppSettings): Boolean {
+        if (!settings.preRenderWholeChapter) return false
+        return when (settings.engineMode) {
+            TtsEngineMode.SUPERTONIC -> ttsEngine.local.install.value.ready
+            TtsEngineMode.HOME_GPU -> settings.homeGpuUrl.isNotBlank()
+            TtsEngineMode.ANDROID_TTS -> true
+            TtsEngineMode.GEMINI_TTS,
+            TtsEngineMode.OPENAI_TTS -> false
+        }
+    }
+
+    /**
+     * Generates all remaining uncached audio segments of the current chapter before starting
+     * gapless playback so earbud listening has 0ms silence between sentences.
+     */
+    fun prepareCurrentChapterAudio(
+        startSegmentIndex: Int = _state.value.currentSegmentIndex,
+        initialPositionMs: Long = 0L,
+        autoPlayWhenDone: Boolean = true
+    ) {
+        val current = _state.value
+        val chapter = current.chapter ?: return
+        val segments = current.segments
+        if (segments.isEmpty()) return
+
+        val clampedStart = startSegmentIndex.coerceIn(0, segments.lastIndex)
+        val settings = settingsStore.current
+
+        // Give the current chapter exclusive GPU/CPU priority while preparing
+        nextChapterAudioJob?.cancel()
+        nextChapterAudioJob = null
+        prefetchingAudioChapterKey = null
+        prepareChapterAudioJob?.cancel()
+        activeLoadJob?.cancel()
+        exoPlayer?.pause()
+
+        prepareChapterAudioJob = scope.launch {
+            try {
+                val totalToPrepare = segments.size - clampedStart
+                var doneCount = 0
+                val uncachedIndices = withContext(Dispatchers.IO) {
+                    val missing = mutableListOf<Int>()
+                    for (idx in clampedStart until segments.size) {
+                        val seg = segments[idx]
+                        val profile = getCharacterProfile(seg.speakerName)
+                        if (ttsEngine.isCached(seg, profile, settings)) {
+                            doneCount++
+                        } else {
+                            missing.add(idx)
+                        }
+                    }
+                    missing
+                }
+
+                // Already 100% cached in persistent vault -> instant 0ms playback!
+                if (uncachedIndices.isEmpty()) {
+                    _state.update {
+                        it.copy(
+                            isPreparingChapterAudio = false,
+                            chapterAudioProgressDone = totalToPrepare,
+                            chapterAudioProgressTotal = totalToPrepare
+                        )
+                    }
+                    if (autoPlayWhenDone) {
+                        playSegmentAt(clampedStart, initialPositionMs = initialPositionMs)
+                    }
+                    return@launch
+                }
+
+                _state.update {
+                    it.copy(
+                        currentSegmentIndex = clampedStart,
+                        isPlaying = false,
+                        isSynthesizing = false,
+                        isPreparingChapterAudio = true,
+                        chapterAudioProgressDone = doneCount,
+                        chapterAudioProgressTotal = totalToPrepare,
+                        errorMessage = null
+                    )
+                }
+
+                for (idx in uncachedIndices) {
+                    if (!isActive) return@launch
+                    val liveSettings = settingsStore.current
+                    if (_state.value.chapter?.id != chapter.id) return@launch
+
+                    val seg = segments[idx]
+                    val profile = getCharacterProfile(seg.speakerName)
+                    val outcome = ttsEngine.synthesize(
+                        segment = seg,
+                        profile = profile,
+                        settings = liveSettings,
+                        forceRegenerate = false
+                    )
+                    doneCount++
+                    _state.update {
+                        it.copy(
+                            chapterAudioProgressDone = doneCount,
+                            chapterAudioProgressTotal = totalToPrepare,
+                            activeEngineUsed = outcome.usedEngine,
+                            statusNotice = outcome.fallbackReason ?: it.statusNotice
+                        )
+                    }
+
+                    // If Home GPU is unreachable and fell back to local/device TTS, avoid hanging on remote timeouts
+                    if (liveSettings.engineMode == TtsEngineMode.HOME_GPU && outcome.usedEngine != TtsEngineMode.HOME_GPU) {
+                        break
+                    }
+                }
+
+                _state.update {
+                    it.copy(
+                        isPreparingChapterAudio = false,
+                        statusNotice = "현재 화 음성 전체 생성 완료 · 무끊김 재생"
+                    )
+                }
+
+                if (autoPlayWhenDone && _state.value.chapter?.id == chapter.id) {
+                    playSegmentAt(clampedStart, initialPositionMs = initialPositionMs)
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(
+                        isPreparingChapterAudio = false,
+                        errorMessage = "현재 화 음성 생성 실패: ${e.message}"
+                    )
+                }
+            } finally {
+                if (prepareChapterAudioJob === coroutineContext[Job]) {
+                    prepareChapterAudioJob = null
+                }
+            }
+        }
+    }
+
+    fun playNowWhilePreparing() {
+        val current = _state.value
+        val startIdx = current.currentSegmentIndex
+        prepareChapterAudioJob?.cancel()
+        prepareChapterAudioJob = null
+        _state.update { it.copy(isPreparingChapterAudio = false) }
+        playSegmentAt(startIdx, initialPositionMs = current.currentPositionMs)
+    }
+
+    fun cancelChapterAudioPreparation() {
+        prepareChapterAudioJob?.cancel()
+        prepareChapterAudioJob = null
+        desiredPlaying = false
+        _state.update {
+            it.copy(
+                isPreparingChapterAudio = false,
+                isPlaying = false,
+                isSynthesizing = false,
+                statusNotice = "음성 일괄 생성 중지됨 (생성된 문장은 영구 저장됨)"
+            )
+        }
+    }
+
     /**
      * Toggles play/pause cleanly — guaranteed instant pause even mid-sentence or mid-synthesis.
      */
     fun togglePlayPause() {
         val current = _state.value
-        if (desiredPlaying || current.isPlaying || current.isSynthesizing) {
+        if (current.isPreparingChapterAudio) {
+            cancelChapterAudioPreparation()
+        } else if (desiredPlaying || current.isPlaying || current.isSynthesizing) {
             pause()
         } else {
             play()
@@ -781,15 +965,32 @@ class NovelPlaybackManager(
             return
         }
 
+        if (shouldPreRenderChapter(settingsStore.current)) {
+            prepareCurrentChapterAudio(
+                startSegmentIndex = segIdx,
+                initialPositionMs = current.currentPositionMs,
+                autoPlayWhenDone = true
+            )
+            return
+        }
+
         playSegmentAt(segIdx, initialPositionMs = current.currentPositionMs)
     }
 
     fun pause() {
         desiredPlaying = false
+        prepareChapterAudioJob?.cancel()
+        prepareChapterAudioJob = null
         activeLoadJob?.cancel()
         activeLoadJob = null
         exoPlayer?.pause()
-        _state.update { it.copy(isPlaying = false, isSynthesizing = false) }
+        _state.update {
+            it.copy(
+                isPlaying = false,
+                isSynthesizing = false,
+                isPreparingChapterAudio = false
+            )
+        }
         saveProgressNow()
     }
 
@@ -800,6 +1001,8 @@ class NovelPlaybackManager(
 
         desiredPlaying = true
         isPreviewPlaying = false
+        prepareChapterAudioJob?.cancel()
+        prepareChapterAudioJob = null
         activeLoadJob?.cancel()
 
         // Pause currently playing audio right away so switching lines feels snappy
@@ -810,6 +1013,7 @@ class NovelPlaybackManager(
                 currentSegmentIndex = index,
                 isSynthesizing = true,
                 isPlaying = false,
+                isPreparingChapterAudio = false,
                 errorMessage = null
             )
         }
@@ -1149,6 +1353,7 @@ class NovelPlaybackManager(
         saveProgressNow()
         activeLoadJob?.cancel()
         openChapterJob?.cancel()
+        prepareChapterAudioJob?.cancel()
         analyzeJob?.cancel()
         nextChapterAnalyzeJob?.cancel()
         nextChapterAudioJob?.cancel()

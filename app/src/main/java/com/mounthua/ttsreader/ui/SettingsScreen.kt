@@ -528,6 +528,14 @@ fun SettingsScreen(
 
             IosHairlineDivider()
             IosSwitchRow(
+                title = "한 화 전체 음성 생성 후 재생",
+                subtitle = "켜면 현재 화의 모든 문장을 먼저 생성해 이어폰 청취 시 문장 간 대기 시간(0초) 없이 재생하며, 재생 중 다음 화 음성도 미리 생성합니다. (로컬·집 GPU·기기 TTS 적용)",
+                checked = settings.preRenderWholeChapter,
+                onCheckedChange = { v -> viewModel.updateSettings { it.copy(preRenderWholeChapter = v) } }
+            )
+
+            IosHairlineDivider()
+            IosSwitchRow(
                 title = "오류·한도 초과 시 기기 TTS 자동 전환",
                 subtitle = "API 한도 초과나 오프라인에서도 재생이 끊기지 않습니다.",
                 checked = settings.autoFallbackToAndroid,

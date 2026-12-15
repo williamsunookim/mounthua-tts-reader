@@ -46,6 +46,7 @@ class SettingsStore(context: Context) {
             lockVoiceConsistency = prefs.getBoolean(KEY_LOCK_VOICE_CONSISTENCY, true),
             playbackSpeed = prefs.getFloat(KEY_PLAYBACK_SPEED, 1.0f).coerceIn(0.6f, 2.0f),
             prefetchCount = prefs.getInt(KEY_PREFETCH_COUNT, 2).coerceIn(1, 5),
+            preRenderWholeChapter = prefs.getBoolean("pre_render_whole_chapter", true),
             autoAnalyzeOnOpen = prefs.getBoolean(KEY_AUTO_ANALYZE, true),
             darkTheme = prefs.getBoolean(KEY_DARK_THEME, true)
         )
@@ -90,6 +91,7 @@ class SettingsStore(context: Context) {
             .putBoolean(KEY_LOCK_VOICE_CONSISTENCY, updated.lockVoiceConsistency)
             .putFloat(KEY_PLAYBACK_SPEED, updated.playbackSpeed)
             .putInt(KEY_PREFETCH_COUNT, updated.prefetchCount)
+            .putBoolean("pre_render_whole_chapter", updated.preRenderWholeChapter)
             .putBoolean(KEY_AUTO_ANALYZE, updated.autoAnalyzeOnOpen)
             .putBoolean(KEY_DARK_THEME, updated.darkTheme)
             .apply()

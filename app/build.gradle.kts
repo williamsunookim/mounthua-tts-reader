@@ -11,8 +11,8 @@ android {
         applicationId = "com.mounthua.ttsreader"
         minSdk = 26
         targetSdk = 35
-        versionCode = 10
-        versionName = "2.2.1"
+        versionCode = 11
+        versionName = "2.3.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

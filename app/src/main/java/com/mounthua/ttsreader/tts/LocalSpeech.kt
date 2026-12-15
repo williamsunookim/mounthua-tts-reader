@@ -92,6 +92,15 @@ class LocalSpeech(private val context: Context, private val cache: AudioCacheMan
         }
     }
 
+    fun isCached(segment: DialogueSegment, profile: CharacterProfile): Boolean {
+        val text = GeminiTtsClient.cleanTextForSpeech(segment.text)
+        if (text.isBlank()) return false
+        val voice = localVoice(profile)
+        val speed = profile.androidRate.coerceIn(0.8f, 1.25f)
+        val key = "st2|$REV|$voice|${profile.voiceSeed}|$speed|$text"
+        return cache.getExisting(key) != null
+    }
+
     suspend fun speak(segment: DialogueSegment, profile: CharacterProfile, force: Boolean): File = lock.withLock {
         val text = GeminiTtsClient.cleanTextForSpeech(segment.text)
         val voice = localVoice(profile)

@@ -32,6 +32,28 @@ class HybridTtsEngine(
     private val prefetchScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val inFlight = ConcurrentHashMap<String, Deferred<SynthesisOutcome>>()
 
+    fun isCached(
+        segment: DialogueSegment,
+        profile: CharacterProfile,
+        settings: AppSettings
+    ): Boolean {
+        return when (settings.engineMode) {
+            TtsEngineMode.SUPERTONIC -> {
+                if (useGeminiDrama(segment, settings)) {
+                    false // Cloud drama line will check its own cache during synthesis
+                } else {
+                    local.isCached(segment, profile)
+                }
+            }
+            TtsEngineMode.HOME_GPU ->
+                homeGpuTtsClient.isCached(settings.homeGpuUrl, segment, profile, settings.lockVoiceConsistency)
+            TtsEngineMode.ANDROID_TTS ->
+                androidTts.isCached(segment, profile)
+            TtsEngineMode.GEMINI_TTS,
+            TtsEngineMode.OPENAI_TTS -> false
+        }
+    }
+
     suspend fun synthesize(
         segment: DialogueSegment,
         profile: CharacterProfile,
