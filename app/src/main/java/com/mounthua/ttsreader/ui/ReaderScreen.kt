@@ -261,6 +261,21 @@ fun ReaderScreen(
 
                     Spacer(Modifier.weight(1f))
 
+                    state.nextChapterPrefetchStatus?.let { prefetchLabel ->
+                        Text(
+                            text = prefetchLabel,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = if (prefetchLabel.contains("완료")) {
+                                MaterialTheme.colorScheme.tertiary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
                     state.sleepRemainingSeconds?.let { sec ->
                         Text(
                             text = "%d:%02d".format(sec / 60, sec % 60),

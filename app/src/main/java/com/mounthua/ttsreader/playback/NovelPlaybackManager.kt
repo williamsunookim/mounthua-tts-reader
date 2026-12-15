@@ -61,6 +61,7 @@ data class PlaybackUiState(
     val isSynthesizing: Boolean = false,
     val isAnalyzingChapter: Boolean = false,
     val analysisProgress: String = "",
+    val nextChapterPrefetchStatus: String? = null,
     val activeEngineUsed: TtsEngineMode? = null,
     val statusNotice: String? = null,
     val errorMessage: String? = null,
@@ -95,7 +96,10 @@ class NovelPlaybackManager(
     private var playerReadyDeferred: CompletableDeferred<ExoPlayer>? = null
 
     private var activeLoadJob: Job? = null
+    private var openChapterJob: Job? = null
     private var analyzeJob: Job? = null
+    private var nextChapterAnalyzeJob: Job? = null
+    private var prefetchingChapterKey: Pair<Long, Int>? = null
     private var sleepTimerJob: Job? = null
     private var progressTickerJob: Job? = null
 
@@ -231,9 +235,43 @@ class NovelPlaybackManager(
         autoPlay: Boolean = false
     ) {
         pause()
+        openChapterJob?.cancel()
         analyzeJob?.cancel()
 
-        scope.launch {
+        val targetKey = bookId to chapterIndex
+        val joiningPrefetch = prefetchingChapterKey == targetKey && nextChapterAnalyzeJob?.isActive == true
+        if (!joiningPrefetch) {
+            nextChapterAnalyzeJob?.cancel()
+            nextChapterAnalyzeJob = null
+            prefetchingChapterKey = null
+        }
+
+        openChapterJob = scope.launch {
+            if (joiningPrefetch) {
+                val (bookPreview, chapterPreview) = withContext(Dispatchers.IO) {
+                    database.getBook(bookId) to database.getChapter(bookId, chapterIndex)
+                }
+                if (bookPreview != null && chapterPreview != null) {
+                    val existingSegs = withContext(Dispatchers.IO) { database.getSegments(chapterPreview.id) }
+                    _state.update {
+                        it.copy(
+                            book = bookPreview,
+                            chapter = chapterPreview,
+                            segments = existingSegs,
+                            currentSegmentIndex = segmentIndex.coerceIn(0, (existingSegs.size - 1).coerceAtLeast(0)),
+                            isPlaying = false,
+                            isSynthesizing = false,
+                            isAnalyzingChapter = true,
+                            analysisProgress = "미리 분석하던 다음 화 마무리 중...",
+                            nextChapterPrefetchStatus = null,
+                            errorMessage = null,
+                            statusNotice = null
+                        )
+                    }
+                }
+                nextChapterAnalyzeJob?.join()
+            }
+
             val (book, chapter, loadedSegments) = withContext(Dispatchers.IO) {
                 val b = database.getBook(bookId)
                 val ch = database.getChapter(bookId, chapterIndex)
@@ -250,7 +288,13 @@ class NovelPlaybackManager(
             }
 
             if (book == null || chapter == null) {
-                _state.update { it.copy(errorMessage = "화를 불러올 수 없습니다.") }
+                _state.update {
+                    it.copy(
+                        isAnalyzingChapter = false,
+                        analysisProgress = "",
+                        errorMessage = "화를 불러올 수 없습니다."
+                    )
+                }
                 return@launch
             }
 
@@ -269,6 +313,7 @@ class NovelPlaybackManager(
                     isSynthesizing = false,
                     isAnalyzingChapter = false,
                     analysisProgress = "",
+                    nextChapterPrefetchStatus = null,
                     errorMessage = null,
                     statusNotice = null,
                     currentPositionMs = positionMs,
@@ -281,16 +326,14 @@ class NovelPlaybackManager(
             }
 
             val settings = settingsStore.current
-            val canAutoAnalyze = when (settings.llmProvider) {
-                LlmProvider.CHATGPT_OAUTH ->
-                    settingsStore.currentChatGptSession.isSignedIn || settings.openAiApiKey.isNotBlank()
-                LlmProvider.GEMINI_API ->
-                    settings.geminiApiKey.isNotBlank()
-            }
-            if (!chapter.isAnalyzed && settings.autoAnalyzeOnOpen && canAutoAnalyze) {
+            if (!chapter.isAnalyzed && canRunAutoAnalysis(settings)) {
                 analyzeCurrentChapter(resumePlayAfter = autoPlay)
-            } else if (autoPlay && loadedSegments.isNotEmpty()) {
-                playSegmentAt(clampedIndex, initialPositionMs = positionMs)
+            } else {
+                if (autoPlay && loadedSegments.isNotEmpty()) {
+                    playSegmentAt(clampedIndex, initialPositionMs = positionMs)
+                } else {
+                    scheduleNextChapterAnalysis(delayMs = 1500L)
+                }
             }
         }
     }
@@ -343,45 +386,16 @@ class NovelPlaybackManager(
 
             try {
                 val existingChars = withContext(Dispatchers.IO) { database.getAllCharacters() }
-                val result = when (settings.llmProvider) {
-                    LlmProvider.CHATGPT_OAUTH -> {
-                        val token = if (settings.openAiApiKey.isNotBlank()) {
-                            settings.openAiApiKey
-                        } else {
-                            chatGptOAuthManager.getValidAccessToken()
+                val result = runLlmAnalysis(
+                    settings = settings,
+                    segments = segments,
+                    existingCharacters = existingChars,
+                    onProgress = { done, total ->
+                        _state.update {
+                            it.copy(analysisProgress = "$providerLabel 화자·감정 분석 중... ($done/$total)")
                         }
-                        if (settings.openAiApiKey.isBlank()) {
-                            check(openAiAnalyzer.catalog(token).any { it.id == settings.chatGptModel }) {
-                                "설정에서 현재 계정으로 사용할 분석 모델을 선택해 주세요."
-                            }
-                        }
-                        openAiAnalyzer.analyzeChapter(
-                            bearerToken = token,
-                            model = if (settings.openAiApiKey.isNotBlank()) settings.apiKeyModel else settings.chatGptModel,
-                            segments = segments,
-                            existingCharacters = existingChars,
-                            onProgress = { done, total ->
-                                _state.update {
-                                    it.copy(analysisProgress = "ChatGPT 화자·감정 분석 중... ($done/$total)")
-                                }
-                            }
-                        )
                     }
-
-                    LlmProvider.GEMINI_API -> {
-                        geminiAnalyzer.analyzeChapter(
-                            apiKey = settings.geminiApiKey,
-                            model = settings.analysisModel,
-                            segments = segments,
-                            existingCharacters = existingChars,
-                            onProgress = { done, total ->
-                                _state.update {
-                                    it.copy(analysisProgress = "Gemini 화자·감정 분석 중... ($done/$total)")
-                                }
-                            }
-                        )
-                    }
-                }
+                )
 
                 withContext(Dispatchers.IO) {
                     for (newChar in result.newlyDiscoveredCharacters) {
@@ -412,6 +426,8 @@ class NovelPlaybackManager(
 
                 if (resumePlayAfter) {
                     playSegmentAt(_state.value.currentSegmentIndex)
+                } else {
+                    scheduleNextChapterAnalysis(delayMs = if (desiredPlaying || _state.value.isPlaying) 0L else 1200L)
                 }
             } catch (e: Exception) {
                 _state.update {
@@ -423,6 +439,163 @@ class NovelPlaybackManager(
                 }
                 if (resumePlayAfter) {
                     playSegmentAt(_state.value.currentSegmentIndex)
+                }
+            }
+        }
+    }
+
+    private fun canRunAutoAnalysis(settings: com.mounthua.ttsreader.data.AppSettings): Boolean {
+        if (!settings.autoAnalyzeOnOpen) return false
+        return when (settings.llmProvider) {
+            LlmProvider.CHATGPT_OAUTH ->
+                settingsStore.currentChatGptSession.isSignedIn || settings.openAiApiKey.isNotBlank()
+            LlmProvider.GEMINI_API ->
+                settings.geminiApiKey.isNotBlank()
+        }
+    }
+
+    private suspend fun runLlmAnalysis(
+        settings: com.mounthua.ttsreader.data.AppSettings,
+        segments: List<DialogueSegment>,
+        existingCharacters: List<CharacterProfile>,
+        onProgress: (completed: Int, total: Int) -> Unit
+    ): com.mounthua.ttsreader.tts.AnalysisResult {
+        return when (settings.llmProvider) {
+            LlmProvider.CHATGPT_OAUTH -> {
+                val token = if (settings.openAiApiKey.isNotBlank()) {
+                    settings.openAiApiKey
+                } else {
+                    chatGptOAuthManager.getValidAccessToken()
+                }
+                if (settings.openAiApiKey.isBlank()) {
+                    check(openAiAnalyzer.catalog(token).any { it.id == settings.chatGptModel }) {
+                        "설정에서 현재 계정으로 사용할 분석 모델을 선택해 주세요."
+                    }
+                }
+                openAiAnalyzer.analyzeChapter(
+                    bearerToken = token,
+                    model = if (settings.openAiApiKey.isNotBlank()) settings.apiKeyModel else settings.chatGptModel,
+                    segments = segments,
+                    existingCharacters = existingCharacters,
+                    onProgress = onProgress
+                )
+            }
+
+            LlmProvider.GEMINI_API -> {
+                geminiAnalyzer.analyzeChapter(
+                    apiKey = settings.geminiApiKey,
+                    model = settings.analysisModel,
+                    segments = segments,
+                    existingCharacters = existingCharacters,
+                    onProgress = onProgress
+                )
+            }
+        }
+    }
+
+    /**
+     * While the user is actively reading/playing the current chapter, silently pre-analyze
+     * the next chapter (chapterIndex + 1) in the background so chapter transition is seamless.
+     */
+    private fun scheduleNextChapterAnalysis(delayMs: Long = 0L) {
+        val current = _state.value
+        val book = current.book ?: return
+        val chapter = current.chapter ?: return
+        val settings = settingsStore.current
+
+        if (analyzeJob?.isActive == true) return
+        if (!canRunAutoAnalysis(settings)) return
+
+        val nextIndex = chapter.chapterIndex + 1
+        if (nextIndex >= book.totalChapters) {
+            _state.update { it.copy(nextChapterPrefetchStatus = null) }
+            return
+        }
+
+        val targetKey = book.id to nextIndex
+        if (prefetchingChapterKey == targetKey && nextChapterAnalyzeJob?.isActive == true) {
+            return
+        }
+
+        nextChapterAnalyzeJob?.cancel()
+        prefetchingChapterKey = targetKey
+
+        nextChapterAnalyzeJob = scope.launch {
+            try {
+                if (delayMs > 0L) {
+                    delay(delayMs)
+                }
+                val nextChapter = withContext(Dispatchers.IO) {
+                    database.getChapter(book.id, nextIndex)
+                } ?: return@launch
+
+                if (nextChapter.isAnalyzed) {
+                    if (_state.value.book?.id == book.id && _state.value.chapter?.chapterIndex == chapter.chapterIndex) {
+                        _state.update { it.copy(nextChapterPrefetchStatus = "다음 화 분석 완료") }
+                    }
+                    return@launch
+                }
+
+                val nextSegments = withContext(Dispatchers.IO) {
+                    var segs = database.getSegments(nextChapter.id)
+                    if (segs.isEmpty()) {
+                        val rawSegs = NovelTextParser.splitChapterIntoSegments(nextChapter.rawText)
+                        val chars = database.getAllCharacters()
+                        segs = LocalSpeakerHeuristic.attributeSpeakers(nextChapter.id, rawSegs, chars)
+                        database.saveSegments(nextChapter.id, segs, markAnalyzed = false)
+                    }
+                    segs
+                }
+                if (nextSegments.isEmpty()) return@launch
+
+                val providerLabel = if (settings.llmProvider == LlmProvider.CHATGPT_OAUTH) "ChatGPT" else "Gemini"
+                if (_state.value.book?.id == book.id && _state.value.chapter?.chapterIndex == chapter.chapterIndex) {
+                    _state.update {
+                        it.copy(nextChapterPrefetchStatus = "다음 화 $providerLabel 분석 중... (0/${nextSegments.size})")
+                    }
+                }
+
+                val existingChars = withContext(Dispatchers.IO) { database.getAllCharacters() }
+                val result = runLlmAnalysis(
+                    settings = settings,
+                    segments = nextSegments,
+                    existingCharacters = existingChars,
+                    onProgress = { done, total ->
+                        val activeBookId = _state.value.book?.id
+                        val activeIdx = _state.value.chapter?.chapterIndex
+                        if (activeBookId == book.id && activeIdx == chapter.chapterIndex) {
+                            _state.update {
+                                it.copy(nextChapterPrefetchStatus = "다음 화 $providerLabel 분석 중... ($done/$total)")
+                            }
+                        } else if (activeBookId == book.id && activeIdx == nextIndex) {
+                            _state.update {
+                                it.copy(analysisProgress = "미리 분석하던 다음 화 마무리 중... ($done/$total)")
+                            }
+                        }
+                    }
+                )
+
+                withContext(Dispatchers.IO) {
+                    for (newChar in result.newlyDiscoveredCharacters) {
+                        database.upsertCharacter(newChar)
+                    }
+                    database.saveSegments(nextChapter.id, result.segments, markAnalyzed = true)
+                }
+
+                reloadCharacters()
+                if (_state.value.book?.id == book.id && _state.value.chapter?.chapterIndex == chapter.chapterIndex) {
+                    _state.update { it.copy(nextChapterPrefetchStatus = "다음 화 분석 완료") }
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Silent failure so background prefetch never interrupts current chapter playback
+                if (_state.value.book?.id == book.id && _state.value.chapter?.chapterIndex == chapter.chapterIndex) {
+                    _state.update { it.copy(nextChapterPrefetchStatus = null) }
+                }
+            } finally {
+                if (prefetchingChapterKey == targetKey) {
+                    prefetchingChapterKey = null
                 }
             }
         }
@@ -465,6 +638,7 @@ class NovelPlaybackManager(
             player.play()
             _state.update { it.copy(isPlaying = true, isSynthesizing = false) }
             triggerLookaheadPrefetch(segIdx + 1)
+            scheduleNextChapterAnalysis()
             return
         }
 
@@ -566,6 +740,7 @@ class NovelPlaybackManager(
 
                 saveProgressNow()
                 triggerLookaheadPrefetch(index + 1)
+                scheduleNextChapterAnalysis()
             } catch (e: Exception) {
                 if (!isActive) return@launch
                 desiredPlaying = false
@@ -833,7 +1008,9 @@ class NovelPlaybackManager(
     fun release() {
         saveProgressNow()
         activeLoadJob?.cancel()
+        openChapterJob?.cancel()
         analyzeJob?.cancel()
+        nextChapterAnalyzeJob?.cancel()
         sleepTimerJob?.cancel()
         progressTickerJob?.cancel()
         controllerFuture?.let { MediaController.releaseFuture(it) }
