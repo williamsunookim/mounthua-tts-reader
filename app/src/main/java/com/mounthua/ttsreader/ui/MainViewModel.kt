@@ -11,7 +11,6 @@ import com.mounthua.ttsreader.data.AppSettings
 import com.mounthua.ttsreader.data.ChapterSummary
 import com.mounthua.ttsreader.data.CharacterProfile
 import com.mounthua.ttsreader.data.ChatGptAuthSession
-import com.mounthua.ttsreader.data.LlmProvider
 import com.mounthua.ttsreader.data.NovelBook
 import com.mounthua.ttsreader.data.NovelTextParser
 import com.mounthua.ttsreader.data.ParsedChapter
@@ -48,7 +47,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val settingsStore = app.settingsStore
     val playbackManager = app.playbackManager
 
-    val localSpeech = app.hybridTtsEngine.local
     val settings: StateFlow<AppSettings> = settingsStore.settings
     val chatGptSession: StateFlow<ChatGptAuthSession> = settingsStore.chatGptSession
     val playbackState: StateFlow<PlaybackUiState> = playbackManager.state
@@ -59,9 +57,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _libraryState = MutableStateFlow(LibraryUiState())
     val libraryState: StateFlow<LibraryUiState> = _libraryState.asStateFlow()
-
-    private val _apiTestResult = MutableStateFlow<String?>(null)
-    val apiTestResult: StateFlow<String?> = _apiTestResult.asStateFlow()
 
     private val _homeGpuTestResult = MutableStateFlow<String?>(null)
     val homeGpuTestResult: StateFlow<String?> = _homeGpuTestResult.asStateFlow()
@@ -229,7 +224,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val state = playbackState.value
         val chapter = state.chapter ?: return
         val updated = state.segments.map { seg ->
-            if (seg.segmentIndex == segmentIndex) seg.copy(speakerName = newSpeakerName, speakerLocked = true, actingNote = "") else seg
+            if (seg.segmentIndex == segmentIndex) seg.copy(speakerName = newSpeakerName) else seg
         }
         viewModelScope.launch {
             withContext(Dispatchers.IO) {
@@ -273,13 +268,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         settingsStore.update(transform)
     }
 
-    fun cycleEngineQuick() {
-        val next = when (settings.value.engineMode) {
-            TtsEngineMode.SUPERTONIC -> TtsEngineMode.HOME_GPU
-            TtsEngineMode.HOME_GPU -> TtsEngineMode.GEMINI_TTS
-            TtsEngineMode.GEMINI_TTS -> TtsEngineMode.OPENAI_TTS
-            TtsEngineMode.OPENAI_TTS -> TtsEngineMode.ANDROID_TTS
-            TtsEngineMode.ANDROID_TTS -> TtsEngineMode.SUPERTONIC
+    /**
+     * Manual toggle ONLY between Home GPU Qwen3-TTS and on-device Android TTS.
+     */
+    fun toggleEngineManual() {
+        val next = if (settings.value.engineMode == TtsEngineMode.HOME_GPU) {
+            TtsEngineMode.ANDROID_TTS
+        } else {
+            TtsEngineMode.HOME_GPU
         }
         settingsStore.update { it.copy(engineMode = next) }
     }
@@ -314,7 +310,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             _chatGptStatusMessage.value = result.fold(
                 onSuccess = { session ->
-                    settingsStore.update { it.copy(llmProvider = LlmProvider.CHATGPT_OAUTH) }
                     val label = session.userEmail.ifBlank { session.userName.ifBlank { "ChatGPT 계정" } }
                     "연결 완료: $label"
                 },
@@ -377,23 +372,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val result = app.hybridTtsEngine.homeGpuTtsClient.testConnection(url)
             _homeGpuTestResult.value = result.fold(
                 onSuccess = { it },
-                onFailure = { "연결 실패: ${it.message}" }
-            )
-            _isTestingApi.value = false
-        }
-    }
-
-    fun testGeminiConnection() {
-        val current = settings.value
-        viewModelScope.launch {
-            _isTestingApi.value = true
-            _apiTestResult.value = null
-            val result = app.dialogueAnalyzer.testConnection(
-                apiKey = current.geminiApiKey,
-                model = current.analysisModel
-            )
-            _apiTestResult.value = result.fold(
-                onSuccess = { "연결 성공: $it" },
                 onFailure = { "연결 실패: ${it.message}" }
             )
             _isTestingApi.value = false

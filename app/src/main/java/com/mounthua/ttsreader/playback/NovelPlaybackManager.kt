@@ -14,10 +14,10 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
 import com.mounthua.ttsreader.auth.ChatGptOAuthManager
+import com.mounthua.ttsreader.data.AppSettings
 import com.mounthua.ttsreader.data.ChapterContent
 import com.mounthua.ttsreader.data.CharacterProfile
 import com.mounthua.ttsreader.data.DialogueSegment
-import com.mounthua.ttsreader.data.LlmProvider
 import com.mounthua.ttsreader.data.LocalSpeakerHeuristic
 import com.mounthua.ttsreader.data.MountHuaPresets
 import com.mounthua.ttsreader.data.NovelBook
@@ -26,9 +26,10 @@ import com.mounthua.ttsreader.data.NovelTextParser
 import com.mounthua.ttsreader.data.SegmentType
 import com.mounthua.ttsreader.data.SettingsStore
 import com.mounthua.ttsreader.data.TtsEngineMode
-import com.mounthua.ttsreader.tts.GeminiDialogueAnalyzer
+import com.mounthua.ttsreader.tts.AnalysisResult
 import com.mounthua.ttsreader.tts.HybridTtsEngine
 import com.mounthua.ttsreader.tts.OpenAiDialogueAnalyzer
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -42,7 +43,6 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.File
 
 enum class SleepTimerOption(val label: String, val minutes: Int?) {
     OFF("꺼짐", null),
@@ -59,7 +59,8 @@ data class PlaybackUiState(
     val currentSegmentIndex: Int = 0,
     val isPlaying: Boolean = false,
     val isSynthesizing: Boolean = false,
-    val isPreparingChapterAudio: Boolean = false,
+    val isGeneratingChapterAudio: Boolean = false,
+    val generatingChapterTitle: String = "",
     val chapterAudioProgressDone: Int = 0,
     val chapterAudioProgressTotal: Int = 0,
     val isAnalyzingChapter: Boolean = false,
@@ -83,7 +84,6 @@ class NovelPlaybackManager(
     private val settingsStore: SettingsStore,
     private val chatGptOAuthManager: ChatGptOAuthManager,
     private val openAiAnalyzer: OpenAiDialogueAnalyzer,
-    private val geminiAnalyzer: GeminiDialogueAnalyzer,
     private val ttsEngine: HybridTtsEngine
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -100,7 +100,7 @@ class NovelPlaybackManager(
 
     private var activeLoadJob: Job? = null
     private var openChapterJob: Job? = null
-    private var prepareChapterAudioJob: Job? = null
+    private var chapterGenerationJob: Job? = null
     private var analyzeJob: Job? = null
     private var nextChapterAnalyzeJob: Job? = null
     private var nextChapterAudioJob: Job? = null
@@ -128,7 +128,6 @@ class NovelPlaybackManager(
 
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
             if (isPreviewPlaying) return
-            // Handles audio focus loss or becoming noisy (Bluetooth disconnect)
             if (!playWhenReady && (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS ||
                     reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY)
             ) {
@@ -222,7 +221,6 @@ class NovelPlaybackManager(
             val future = MediaController.Builder(appContext, token).buildAsync()
             controllerFuture = future
             future.addListener({
-                // Connecting controller ensures MediaSessionService is started and bound
                 runCatching { future.get() }
             }, ContextCompat.getMainExecutor(appContext))
         }
@@ -231,7 +229,9 @@ class NovelPlaybackManager(
     }
 
     /**
-     * Opens a book at a specific chapter & segment without auto-playing (unless [autoPlay] is true).
+     * Opens a book at a specific chapter & segment.
+     * Note: Does NOT cancel an ongoing manual [chapterGenerationJob] — generation only stops
+     * when it completes or when the user explicitly presses "생성 중지".
      */
     fun openChapter(
         bookId: Long,
@@ -242,8 +242,6 @@ class NovelPlaybackManager(
     ) {
         pause()
         openChapterJob?.cancel()
-        prepareChapterAudioJob?.cancel()
-        prepareChapterAudioJob = null
         analyzeJob?.cancel()
         nextChapterAudioJob?.cancel()
         nextChapterAudioJob = null
@@ -341,15 +339,7 @@ class NovelPlaybackManager(
                 analyzeCurrentChapter(resumePlayAfter = autoPlay)
             } else {
                 if (autoPlay && loadedSegments.isNotEmpty()) {
-                    if (shouldPreRenderChapter(settings)) {
-                        prepareCurrentChapterAudio(
-                            startSegmentIndex = clampedIndex,
-                            initialPositionMs = positionMs,
-                            autoPlayWhenDone = true
-                        )
-                    } else {
-                        playSegmentAt(clampedIndex, initialPositionMs = positionMs)
-                    }
+                    playSegmentAt(clampedIndex, initialPositionMs = positionMs)
                 } else {
                     scheduleNextChapterAnalysis(delayMs = 1500L)
                 }
@@ -358,8 +348,148 @@ class NovelPlaybackManager(
     }
 
     /**
-     * Lazy single-chapter LLM analysis: ONLY the active chapter is analyzed on demand,
-     * then permanently cached in SQLite so 1,000-chapter novels never burn quota upfront.
+     * Dedicated, persistent chapter audio generation.
+     * Runs inside a Foreground Service so pausing playback, leaving the app, or turning off the screen
+     * will NEVER interrupt generation. Only stops when 100% finished or user taps "생성 중지".
+     */
+    fun startChapterAudioGeneration() {
+        val current = _state.value
+        val chapter = current.chapter ?: return
+        val segments = current.segments
+        if (segments.isEmpty()) return
+        if (chapterGenerationJob?.isActive == true) return
+
+        val initialSettings = settingsStore.current
+        if (initialSettings.engineMode == TtsEngineMode.HOME_GPU && initialSettings.homeGpuUrl.isBlank()) {
+            _state.update {
+                it.copy(errorMessage = "설정에서 집 GPU 서버 주소(http://IP:8088)를 먼저 입력해 주세요.")
+            }
+            return
+        }
+
+        // Pause lower-priority next-chapter audio loop so current chapter gets full GPU speed
+        nextChapterAudioJob?.cancel()
+        nextChapterAudioJob = null
+        prefetchingAudioChapterKey = null
+
+        val targetChapterId = chapter.id
+        val targetChapterTitle = chapter.title
+
+        chapterGenerationJob = scope.launch {
+            try {
+                val total = segments.size
+                var done = 0
+                val uncachedIndices = withContext(Dispatchers.IO) {
+                    val missing = mutableListOf<Int>()
+                    for (idx in segments.indices) {
+                        val seg = segments[idx]
+                        val profile = getCharacterProfile(seg.speakerName)
+                        if (ttsEngine.isCached(seg, profile, initialSettings)) {
+                            done++
+                        } else {
+                            missing.add(idx)
+                        }
+                    }
+                    missing
+                }
+
+                if (uncachedIndices.isEmpty()) {
+                    _state.update {
+                        it.copy(
+                            isGeneratingChapterAudio = false,
+                            generatingChapterTitle = "",
+                            chapterAudioProgressDone = total,
+                            chapterAudioProgressTotal = total,
+                            statusNotice = "$targetChapterTitle 음성이 이미 모두 생성되어 있습니다."
+                        )
+                    }
+                    return@launch
+                }
+
+                _state.update {
+                    it.copy(
+                        isGeneratingChapterAudio = true,
+                        generatingChapterTitle = targetChapterTitle,
+                        chapterAudioProgressDone = done,
+                        chapterAudioProgressTotal = total,
+                        errorMessage = null
+                    )
+                }
+                AudioGenerationService.updateProgress(appContext, targetChapterTitle, done, total)
+
+                for (idx in uncachedIndices) {
+                    if (!isActive) return@launch
+                    val liveSettings = settingsStore.current
+                    val seg = segments[idx]
+                    val profile = getCharacterProfile(seg.speakerName)
+
+                    val outcome = ttsEngine.synthesize(
+                        segment = seg,
+                        profile = profile,
+                        settings = liveSettings,
+                        forceRegenerate = false
+                    )
+                    done++
+
+                    _state.update {
+                        it.copy(
+                            chapterAudioProgressDone = done,
+                            chapterAudioProgressTotal = total,
+                            activeEngineUsed = outcome.usedEngine
+                        )
+                    }
+                    AudioGenerationService.updateProgress(appContext, targetChapterTitle, done, total)
+                }
+
+                _state.update {
+                    it.copy(
+                        isGeneratingChapterAudio = false,
+                        generatingChapterTitle = "",
+                        statusNotice = "$targetChapterTitle 전체 음성 생성 완료 ($total/$total)"
+                    )
+                }
+
+                // Now that current chapter audio is 100% done, resume next chapter prefetch if still viewing it
+                if (_state.value.chapter?.id == targetChapterId) {
+                    scheduleNextChapterAnalysis(delayMs = 400L)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(
+                        isGeneratingChapterAudio = false,
+                        generatingChapterTitle = "",
+                        errorMessage = "음성 생성 오류 (자동 전환 안 함): ${e.message}"
+                    )
+                }
+            } finally {
+                AudioGenerationService.stop(appContext)
+                if (chapterGenerationJob === coroutineContext[Job]) {
+                    chapterGenerationJob = null
+                }
+            }
+        }
+    }
+
+    /**
+     * Explicit user stop for audio generation. Keeps all already-generated WAV files safely in vault.
+     */
+    fun stopChapterAudioGeneration() {
+        chapterGenerationJob?.cancel()
+        chapterGenerationJob = null
+        AudioGenerationService.stop(appContext)
+        _state.update {
+            it.copy(
+                isGeneratingChapterAudio = false,
+                generatingChapterTitle = "",
+                statusNotice = "음성 생성을 중지했습니다. (생성된 문장은 영구 저장됨)"
+            )
+        }
+    }
+
+    /**
+     * Lazy single-chapter ChatGPT analysis.
      */
     fun analyzeCurrentChapter(forceReanalyze: Boolean = false, resumePlayAfter: Boolean = false) {
         val current = _state.value
@@ -373,19 +503,7 @@ class NovelPlaybackManager(
             return
         }
 
-        val providerLabel = if (settings.llmProvider == LlmProvider.CHATGPT_OAUTH) "ChatGPT" else "Gemini"
-
-        if (settings.llmProvider == LlmProvider.GEMINI_API && settings.geminiApiKey.isBlank()) {
-            _state.update {
-                it.copy(statusNotice = "설정에서 Gemini API 키를 입력하거나 ChatGPT로 로그인해 주세요.")
-            }
-            if (resumePlayAfter) playSegmentAt(current.currentSegmentIndex)
-            return
-        }
-        if (settings.llmProvider == LlmProvider.CHATGPT_OAUTH &&
-            !settingsStore.currentChatGptSession.isSignedIn &&
-            settings.openAiApiKey.isBlank()
-        ) {
+        if (!settingsStore.currentChatGptSession.isSignedIn && settings.openAiApiKey.isBlank()) {
             _state.update {
                 it.copy(statusNotice = "설정에서 'ChatGPT로 로그인'을 완료하면 현재 화의 화자·성격을 AI가 분석합니다.")
             }
@@ -398,21 +516,20 @@ class NovelPlaybackManager(
             _state.update {
                 it.copy(
                     isAnalyzingChapter = true,
-                    analysisProgress = "${providerLabel}가 현재 1화만 화자·성격 분석 중... (0/${segments.size})",
+                    analysisProgress = "ChatGPT가 현재 화 화자·성격 분석 중... (0/${segments.size})",
                     errorMessage = null
                 )
             }
 
             try {
                 val existingChars = withContext(Dispatchers.IO) { database.getAllCharacters() }
-                val result = runLlmAnalysis(
-                    chapter = chapter,
+                val result = runChatGptAnalysis(
                     settings = settings,
                     segments = segments,
                     existingCharacters = existingChars,
                     onProgress = { done, total ->
                         _state.update {
-                            it.copy(analysisProgress = "$providerLabel 화자·감정 분석 중... ($done/$total)")
+                            it.copy(analysisProgress = "ChatGPT 화자·감정 분석 중... ($done/$total)")
                         }
                     }
                 )
@@ -421,16 +538,16 @@ class NovelPlaybackManager(
                     for (newChar in result.newlyDiscoveredCharacters) {
                         database.upsertCharacter(newChar)
                     }
-                    database.saveSegments(chapter.id, result.segments, markAnalyzed = true, memo = result.memo)
+                    database.saveSegments(chapter.id, result.segments, markAnalyzed = true)
                 }
 
                 reloadCharacters()
                 val updatedChapter = chapter.copy(isAnalyzed = true)
                 val newNotice = if (result.newlyDiscoveredCharacters.isNotEmpty()) {
                     val names = result.newlyDiscoveredCharacters.joinToString(", ") { it.name }
-                    "$providerLabel 분석 완료 · DB 영구 저장 · 새 인물: $names"
+                    "ChatGPT 분석 완료 · DB 영구 저장 · 새 인물: $names"
                 } else {
-                    "$providerLabel 1화 분석 완료 · DB 영구 저장됨"
+                    "ChatGPT 1화 분석 완료 · DB 영구 저장됨"
                 }
 
                 loadedFileKey = ""
@@ -445,15 +562,7 @@ class NovelPlaybackManager(
                 }
 
                 if (resumePlayAfter) {
-                    if (shouldPreRenderChapter(settingsStore.current)) {
-                        prepareCurrentChapterAudio(
-                            startSegmentIndex = _state.value.currentSegmentIndex,
-                            initialPositionMs = _state.value.currentPositionMs,
-                            autoPlayWhenDone = true
-                        )
-                    } else {
-                        playSegmentAt(_state.value.currentSegmentIndex)
-                    }
+                    playSegmentAt(_state.value.currentSegmentIndex)
                 } else {
                     scheduleNextChapterAnalysis(delayMs = if (desiredPlaying || _state.value.isPlaying) 0L else 1200L)
                 }
@@ -462,7 +571,7 @@ class NovelPlaybackManager(
                     it.copy(
                         isAnalyzingChapter = false,
                         analysisProgress = "",
-                        errorMessage = "$providerLabel 화자 분석 실패 (기본 화자로 재생 가능): ${e.message}"
+                        errorMessage = "ChatGPT 화자 분석 실패 (기본 화자로 재생 가능): ${e.message}"
                     )
                 }
                 if (resumePlayAfter) {
@@ -472,60 +581,39 @@ class NovelPlaybackManager(
         }
     }
 
-    private fun canRunAutoAnalysis(settings: com.mounthua.ttsreader.data.AppSettings): Boolean {
+    private fun canRunAutoAnalysis(settings: AppSettings): Boolean {
         if (!settings.autoAnalyzeOnOpen) return false
-        return when (settings.llmProvider) {
-            LlmProvider.CHATGPT_OAUTH ->
-                settingsStore.currentChatGptSession.isSignedIn || settings.openAiApiKey.isNotBlank()
-            LlmProvider.GEMINI_API ->
-                settings.geminiApiKey.isNotBlank()
-        }
+        return settingsStore.currentChatGptSession.isSignedIn || settings.openAiApiKey.isNotBlank()
     }
 
-    private suspend fun runLlmAnalysis(
-        chapter: ChapterContent,
-        settings: com.mounthua.ttsreader.data.AppSettings,
+    private suspend fun runChatGptAnalysis(
+        settings: AppSettings,
         segments: List<DialogueSegment>,
         existingCharacters: List<CharacterProfile>,
         onProgress: (completed: Int, total: Int) -> Unit
-    ): com.mounthua.ttsreader.tts.AnalysisResult {
-        return when (settings.llmProvider) {
-            LlmProvider.CHATGPT_OAUTH -> {
-                val token = if (settings.openAiApiKey.isNotBlank()) {
-                    settings.openAiApiKey
-                } else {
-                    chatGptOAuthManager.getValidAccessToken()
-                }
-                if (settings.openAiApiKey.isBlank()) {
-                    check(openAiAnalyzer.catalog(token).any { it.id == settings.chatGptModel }) {
-                        "설정에서 현재 계정으로 사용할 분석 모델을 선택해 주세요."
-                    }
-                }
-                openAiAnalyzer.analyzeChapter(
-                    previousScene = withContext(Dispatchers.IO) { database.previousScene(chapter) },
-                    bearerToken = token,
-                    model = if (settings.openAiApiKey.isNotBlank()) settings.apiKeyModel else settings.chatGptModel,
-                    segments = segments,
-                    existingCharacters = existingCharacters,
-                    onProgress = onProgress
-                )
-            }
-
-            LlmProvider.GEMINI_API -> {
-                geminiAnalyzer.analyzeChapter(
-                    apiKey = settings.geminiApiKey,
-                    model = settings.analysisModel,
-                    segments = segments,
-                    existingCharacters = existingCharacters,
-                    onProgress = onProgress
-                )
+    ): AnalysisResult {
+        val token = if (settings.openAiApiKey.isNotBlank()) {
+            settings.openAiApiKey
+        } else {
+            chatGptOAuthManager.getValidAccessToken()
+        }
+        if (settings.openAiApiKey.isBlank()) {
+            check(openAiAnalyzer.catalog(token).any { it.id == settings.chatGptModel }) {
+                "설정에서 현재 계정으로 사용할 분석 모델을 선택해 주세요."
             }
         }
+        return openAiAnalyzer.analyzeChapter(
+            bearerToken = token,
+            model = if (settings.openAiApiKey.isNotBlank()) settings.apiKeyModel else settings.chatGptModel,
+            segments = segments,
+            existingCharacters = existingCharacters,
+            onProgress = onProgress
+        )
     }
 
     /**
-     * While the user is actively reading/playing the current chapter, silently pre-analyze
-     * the next chapter (chapterIndex + 1) in the background so chapter transition is seamless.
+     * Silently pre-analyzes the next chapter with ChatGPT and then pre-synthesizes
+     * its audio in the background without interfering with active chapter generation or playback.
      */
     private fun scheduleNextChapterAnalysis(delayMs: Long = 0L) {
         val current = _state.value
@@ -541,7 +629,6 @@ class NovelPlaybackManager(
             return
         }
 
-        // If LLM auto-analysis is disabled or unavailable, still pre-synthesize next chapter's local/free audio
         if (!canRunAutoAnalysis(settings)) {
             scheduleNextChapterAudioPrefetch(
                 bookId = book.id,
@@ -592,16 +679,14 @@ class NovelPlaybackManager(
                 }
                 if (nextSegments.isEmpty()) return@launch
 
-                val providerLabel = if (settings.llmProvider == LlmProvider.CHATGPT_OAUTH) "ChatGPT" else "Gemini"
                 if (_state.value.book?.id == book.id && _state.value.chapter?.chapterIndex == chapter.chapterIndex) {
                     _state.update {
-                        it.copy(nextChapterPrefetchStatus = "다음 화 $providerLabel 분석 중... (0/${nextSegments.size})")
+                        it.copy(nextChapterPrefetchStatus = "다음 화 ChatGPT 분석 중... (0/${nextSegments.size})")
                     }
                 }
 
                 val existingChars = withContext(Dispatchers.IO) { database.getAllCharacters() }
-                val result = runLlmAnalysis(
-                    chapter = nextChapter,
+                val result = runChatGptAnalysis(
                     settings = settings,
                     segments = nextSegments,
                     existingCharacters = existingChars,
@@ -610,7 +695,7 @@ class NovelPlaybackManager(
                         val activeIdx = _state.value.chapter?.chapterIndex
                         if (activeBookId == book.id && activeIdx == chapter.chapterIndex) {
                             _state.update {
-                                it.copy(nextChapterPrefetchStatus = "다음 화 $providerLabel 분석 중... ($done/$total)")
+                                it.copy(nextChapterPrefetchStatus = "다음 화 ChatGPT 분석 중... ($done/$total)")
                             }
                         } else if (activeBookId == book.id && activeIdx == nextIndex) {
                             _state.update {
@@ -624,7 +709,7 @@ class NovelPlaybackManager(
                     for (newChar in result.newlyDiscoveredCharacters) {
                         database.upsertCharacter(newChar)
                     }
-                    database.saveSegments(nextChapter.id, result.segments, markAnalyzed = true, memo = result.memo)
+                    database.saveSegments(nextChapter.id, result.segments, markAnalyzed = true)
                 }
 
                 reloadCharacters()
@@ -636,10 +721,9 @@ class NovelPlaybackManager(
                         currentChapterIndex = chapter.chapterIndex
                     )
                 }
-            } catch (e: kotlinx.coroutines.CancellationException) {
+            } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                // Silent failure so background prefetch never interrupts current chapter playback
                 if (_state.value.book?.id == book.id && _state.value.chapter?.chapterIndex == chapter.chapterIndex) {
                     _state.update { it.copy(nextChapterPrefetchStatus = null) }
                 }
@@ -651,10 +735,6 @@ class NovelPlaybackManager(
         }
     }
 
-    /**
-     * Sequentially pre-synthesizes the next chapter's audio into the persistent WAV vault
-     * while the current chapter is being read, yielding whenever the active chapter needs TTS.
-     */
     private fun scheduleNextChapterAudioPrefetch(
         bookId: Long,
         nextChapterIndex: Int,
@@ -666,11 +746,6 @@ class NovelPlaybackManager(
         }
 
         val initialSettings = settingsStore.current
-        // For local Supertonic, skip until the local model is installed
-        if (initialSettings.engineMode == TtsEngineMode.SUPERTONIC && !ttsEngine.local.install.value.ready) {
-            return
-        }
-        // For Home GPU, skip if no server URL is configured
         if (initialSettings.engineMode == TtsEngineMode.HOME_GPU && initialSettings.homeGpuUrl.isBlank()) {
             return
         }
@@ -680,7 +755,6 @@ class NovelPlaybackManager(
 
         nextChapterAudioJob = scope.launch {
             try {
-                // Brief initial yield so the active chapter's own lookahead gets first priority
                 delay(1200L)
 
                 val nextChapter = withContext(Dispatchers.IO) {
@@ -699,26 +773,16 @@ class NovelPlaybackManager(
                 }
                 if (nextSegments.isEmpty()) return@launch
 
-                // Local & Home GPU engines are free -> pre-synthesize entire next chapter.
-                // Paid cloud TTS engines -> pre-synthesize only first 2 lines to avoid unnecessary spend.
-                val maxToSynthesize = when (initialSettings.engineMode) {
-                    TtsEngineMode.SUPERTONIC,
-                    TtsEngineMode.ANDROID_TTS,
-                    TtsEngineMode.HOME_GPU -> nextSegments.size
-                    TtsEngineMode.GEMINI_TTS,
-                    TtsEngineMode.OPENAI_TTS -> 2.coerceAtMost(nextSegments.size)
-                }
-
-                for (i in 0 until maxToSynthesize) {
+                for (i in nextSegments.indices) {
                     if (!isActive) return@launch
                     val stateNow = _state.value
                     if (stateNow.book?.id != bookId || stateNow.chapter?.chapterIndex != currentChapterIndex) {
                         return@launch
                     }
 
-                    // Yield while foreground playback is actively synthesizing a line
-                    while (isActive && _state.value.isSynthesizing) {
-                        delay(400L)
+                    // Yield to foreground synthesis or active manual chapter generation
+                    while (isActive && (_state.value.isSynthesizing || _state.value.isGeneratingChapterAudio)) {
+                        delay(450L)
                     }
 
                     val liveSettings = settingsStore.current
@@ -728,24 +792,18 @@ class NovelPlaybackManager(
 
                     _state.update {
                         if (it.book?.id == bookId && it.chapter?.chapterIndex == currentChapterIndex) {
-                            it.copy(nextChapterPrefetchStatus = "다음 화 음성 준비 중... (${i + 1}/$maxToSynthesize)")
+                            it.copy(nextChapterPrefetchStatus = "다음 화 음성 준비 중... (${i + 1}/${nextSegments.size})")
                         } else it
                     }
 
                     val seg = nextSegments[i]
                     val profile = getCharacterProfile(seg.speakerName)
-                    val outcome = ttsEngine.synthesize(
+                    ttsEngine.synthesize(
                         segment = seg,
                         profile = profile,
                         settings = liveSettings,
                         forceRegenerate = false
                     )
-                    // Stop background prefetch if Home GPU fell back (e.g., user left home Wi-Fi)
-                    if (liveSettings.engineMode == TtsEngineMode.HOME_GPU && outcome.usedEngine != TtsEngineMode.HOME_GPU) {
-                        return@launch
-                    }
-
-                    // Gentle pacing so CPU/GPU stays responsive for current chapter controls
                     delay(180L)
                 }
 
@@ -754,10 +812,10 @@ class NovelPlaybackManager(
                         it.copy(nextChapterPrefetchStatus = "다음 화 음성 준비 완료")
                     } else it
                 }
-            } catch (e: kotlinx.coroutines.CancellationException) {
+            } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                // Silent failure — never disturb active chapter playback
+                // Silent failure — never auto-switch engine or disturb playback
             } finally {
                 if (prefetchingAudioChapterKey == targetKey) {
                     prefetchingAudioChapterKey = null
@@ -766,174 +824,12 @@ class NovelPlaybackManager(
         }
     }
 
-    private fun shouldPreRenderChapter(settings: com.mounthua.ttsreader.data.AppSettings): Boolean {
-        if (!settings.preRenderWholeChapter) return false
-        return when (settings.engineMode) {
-            TtsEngineMode.SUPERTONIC -> ttsEngine.local.install.value.ready
-            TtsEngineMode.HOME_GPU -> settings.homeGpuUrl.isNotBlank()
-            TtsEngineMode.ANDROID_TTS -> true
-            TtsEngineMode.GEMINI_TTS,
-            TtsEngineMode.OPENAI_TTS -> false
-        }
-    }
-
     /**
-     * Generates all remaining uncached audio segments of the current chapter before starting
-     * gapless playback so earbud listening has 0ms silence between sentences.
-     */
-    fun prepareCurrentChapterAudio(
-        startSegmentIndex: Int = _state.value.currentSegmentIndex,
-        initialPositionMs: Long = 0L,
-        autoPlayWhenDone: Boolean = true
-    ) {
-        val current = _state.value
-        val chapter = current.chapter ?: return
-        val segments = current.segments
-        if (segments.isEmpty()) return
-
-        val clampedStart = startSegmentIndex.coerceIn(0, segments.lastIndex)
-        val settings = settingsStore.current
-
-        // Give the current chapter exclusive GPU/CPU priority while preparing
-        nextChapterAudioJob?.cancel()
-        nextChapterAudioJob = null
-        prefetchingAudioChapterKey = null
-        prepareChapterAudioJob?.cancel()
-        activeLoadJob?.cancel()
-        exoPlayer?.pause()
-
-        prepareChapterAudioJob = scope.launch {
-            try {
-                val totalToPrepare = segments.size - clampedStart
-                var doneCount = 0
-                val uncachedIndices = withContext(Dispatchers.IO) {
-                    val missing = mutableListOf<Int>()
-                    for (idx in clampedStart until segments.size) {
-                        val seg = segments[idx]
-                        val profile = getCharacterProfile(seg.speakerName)
-                        if (ttsEngine.isCached(seg, profile, settings)) {
-                            doneCount++
-                        } else {
-                            missing.add(idx)
-                        }
-                    }
-                    missing
-                }
-
-                // Already 100% cached in persistent vault -> instant 0ms playback!
-                if (uncachedIndices.isEmpty()) {
-                    _state.update {
-                        it.copy(
-                            isPreparingChapterAudio = false,
-                            chapterAudioProgressDone = totalToPrepare,
-                            chapterAudioProgressTotal = totalToPrepare
-                        )
-                    }
-                    if (autoPlayWhenDone) {
-                        playSegmentAt(clampedStart, initialPositionMs = initialPositionMs)
-                    }
-                    return@launch
-                }
-
-                _state.update {
-                    it.copy(
-                        currentSegmentIndex = clampedStart,
-                        isPlaying = false,
-                        isSynthesizing = false,
-                        isPreparingChapterAudio = true,
-                        chapterAudioProgressDone = doneCount,
-                        chapterAudioProgressTotal = totalToPrepare,
-                        errorMessage = null
-                    )
-                }
-
-                for (idx in uncachedIndices) {
-                    if (!isActive) return@launch
-                    val liveSettings = settingsStore.current
-                    if (_state.value.chapter?.id != chapter.id) return@launch
-
-                    val seg = segments[idx]
-                    val profile = getCharacterProfile(seg.speakerName)
-                    val outcome = ttsEngine.synthesize(
-                        segment = seg,
-                        profile = profile,
-                        settings = liveSettings,
-                        forceRegenerate = false
-                    )
-                    doneCount++
-                    _state.update {
-                        it.copy(
-                            chapterAudioProgressDone = doneCount,
-                            chapterAudioProgressTotal = totalToPrepare,
-                            activeEngineUsed = outcome.usedEngine,
-                            statusNotice = outcome.fallbackReason ?: it.statusNotice
-                        )
-                    }
-
-                    // If Home GPU is unreachable and fell back to local/device TTS, avoid hanging on remote timeouts
-                    if (liveSettings.engineMode == TtsEngineMode.HOME_GPU && outcome.usedEngine != TtsEngineMode.HOME_GPU) {
-                        break
-                    }
-                }
-
-                _state.update {
-                    it.copy(
-                        isPreparingChapterAudio = false,
-                        statusNotice = "현재 화 음성 전체 생성 완료 · 무끊김 재생"
-                    )
-                }
-
-                if (autoPlayWhenDone && _state.value.chapter?.id == chapter.id) {
-                    playSegmentAt(clampedStart, initialPositionMs = initialPositionMs)
-                }
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                _state.update {
-                    it.copy(
-                        isPreparingChapterAudio = false,
-                        errorMessage = "현재 화 음성 생성 실패: ${e.message}"
-                    )
-                }
-            } finally {
-                if (prepareChapterAudioJob === coroutineContext[Job]) {
-                    prepareChapterAudioJob = null
-                }
-            }
-        }
-    }
-
-    fun playNowWhilePreparing() {
-        val current = _state.value
-        val startIdx = current.currentSegmentIndex
-        prepareChapterAudioJob?.cancel()
-        prepareChapterAudioJob = null
-        _state.update { it.copy(isPreparingChapterAudio = false) }
-        playSegmentAt(startIdx, initialPositionMs = current.currentPositionMs)
-    }
-
-    fun cancelChapterAudioPreparation() {
-        prepareChapterAudioJob?.cancel()
-        prepareChapterAudioJob = null
-        desiredPlaying = false
-        _state.update {
-            it.copy(
-                isPreparingChapterAudio = false,
-                isPlaying = false,
-                isSynthesizing = false,
-                statusNotice = "음성 일괄 생성 중지됨 (생성된 문장은 영구 저장됨)"
-            )
-        }
-    }
-
-    /**
-     * Toggles play/pause cleanly — guaranteed instant pause even mid-sentence or mid-synthesis.
+     * Play / Pause controls playback ONLY — NEVER cancels ongoing chapter audio generation.
      */
     fun togglePlayPause() {
         val current = _state.value
-        if (current.isPreparingChapterAudio) {
-            cancelChapterAudioPreparation()
-        } else if (desiredPlaying || current.isPlaying || current.isSynthesizing) {
+        if (desiredPlaying || current.isPlaying || current.isSynthesizing) {
             pause()
         } else {
             play()
@@ -953,7 +849,6 @@ class NovelPlaybackManager(
         val segIdx = current.currentSegmentIndex
         val expectedKey = currentSegmentSignature(chapter?.id ?: -1L, segIdx)
 
-        // Fast-path exact-millisecond resume if this exact segment is already loaded in ExoPlayer
         if (player != null &&
             loadedChapterId == chapter?.id &&
             loadedSegmentIndex == segIdx &&
@@ -969,30 +864,18 @@ class NovelPlaybackManager(
             return
         }
 
-        if (shouldPreRenderChapter(settingsStore.current)) {
-            prepareCurrentChapterAudio(
-                startSegmentIndex = segIdx,
-                initialPositionMs = current.currentPositionMs,
-                autoPlayWhenDone = true
-            )
-            return
-        }
-
         playSegmentAt(segIdx, initialPositionMs = current.currentPositionMs)
     }
 
     fun pause() {
         desiredPlaying = false
-        prepareChapterAudioJob?.cancel()
-        prepareChapterAudioJob = null
         activeLoadJob?.cancel()
         activeLoadJob = null
         exoPlayer?.pause()
         _state.update {
             it.copy(
                 isPlaying = false,
-                isSynthesizing = false,
-                isPreparingChapterAudio = false
+                isSynthesizing = false
             )
         }
         saveProgressNow()
@@ -1005,11 +888,7 @@ class NovelPlaybackManager(
 
         desiredPlaying = true
         isPreviewPlaying = false
-        prepareChapterAudioJob?.cancel()
-        prepareChapterAudioJob = null
         activeLoadJob?.cancel()
-
-        // Pause currently playing audio right away so switching lines feels snappy
         exoPlayer?.pause()
 
         _state.update {
@@ -1017,7 +896,6 @@ class NovelPlaybackManager(
                 currentSegmentIndex = index,
                 isSynthesizing = true,
                 isPlaying = false,
-                isPreparingChapterAudio = false,
                 errorMessage = null
             )
         }
@@ -1037,7 +915,6 @@ class NovelPlaybackManager(
                     forceRegenerate = forceRegenerate
                 )
 
-                // User may have tapped Pause while synthesis was in progress
                 if (!desiredPlaying || !isActive) {
                     _state.update { it.copy(isSynthesizing = false, isPlaying = false) }
                     return@launch
@@ -1091,11 +968,16 @@ class NovelPlaybackManager(
             } catch (e: Exception) {
                 if (!isActive) return@launch
                 desiredPlaying = false
+                val hint = if (settings.engineMode == TtsEngineMode.HOME_GPU) {
+                    "집 GPU 서버 연결 실패 (기기 TTS로 자동 전환하지 않음): ${e.message}"
+                } else {
+                    e.message ?: "음성 합성에 실패했습니다."
+                }
                 _state.update {
                     it.copy(
                         isSynthesizing = false,
                         isPlaying = false,
-                        errorMessage = e.message ?: "음성 합성에 실패했습니다."
+                        errorMessage = hint
                     )
                 }
             }
@@ -1115,7 +997,6 @@ class NovelPlaybackManager(
     fun previousSegment() {
         val current = _state.value
         val player = exoPlayer
-        // If > 3 seconds into current line, restart line; otherwise jump to previous line
         if (player != null && player.currentPosition > 3000L && loadedSegmentIndex == current.currentSegmentIndex) {
             player.seekTo(0L)
             return
@@ -1202,9 +1083,6 @@ class NovelPlaybackManager(
         }
     }
 
-    /**
-     * Synthesizes and plays a short voice sample for the Character Voices screen.
-     */
     fun previewCharacterVoice(profile: CharacterProfile, onStatus: (String) -> Unit) {
         pause()
         scope.launch {
@@ -1245,10 +1123,7 @@ class NovelPlaybackManager(
                 player.play()
 
                 val engineLabel = when (outcome.usedEngine) {
-                    TtsEngineMode.SUPERTONIC -> "Supertonic"
                     TtsEngineMode.HOME_GPU -> "집 GPU (Qwen3)"
-                    TtsEngineMode.GEMINI_TTS -> "Gemini AI"
-                    TtsEngineMode.OPENAI_TTS -> "OpenAI TTS"
                     TtsEngineMode.ANDROID_TTS -> "기기 TTS"
                 }
                 onStatus("${profile.name} 미리듣기 재생 중 ($engineLabel)")
@@ -1269,7 +1144,6 @@ class NovelPlaybackManager(
         if (nextIdx < current.segments.size) {
             playSegmentAt(nextIdx)
         } else {
-            // Reached end of chapter
             if (current.sleepTimerOption == SleepTimerOption.END_OF_CHAPTER) {
                 desiredPlaying = false
                 _state.update {
@@ -1289,6 +1163,7 @@ class NovelPlaybackManager(
         val current = _state.value
         val settings = settingsStore.current
         if (startIndex >= current.segments.size) return
+        if (_state.value.isGeneratingChapterAudio) return
         ttsEngine.prefetch(
             segments = current.segments,
             startIndex = startIndex,
@@ -1303,7 +1178,7 @@ class NovelPlaybackManager(
         val seg = _state.value.segments.getOrNull(segmentIndex)
         val speaker = seg?.speakerName.orEmpty()
         val profile = getCharacterProfile(speaker)
-        return "$chapterId|$segmentIndex|${settings.homeGpuUrl}|${ttsEngine.local.install.value.ready}|${settings.engineMode}|${settings.geminiDrama}|${settings.geminiApiKey.isNotBlank()}|${settings.ttsModel}|${settings.openAiTtsModel}|${settings.lockVoiceConsistency}|${profile.geminiVoice}|${profile.openaiVoice}|${profile.voiceSeed}|${profile.androidPitch}|${profile.androidRate}|${seg?.emotion}|${seg?.actingNote}|$speaker|${profile.actingPrompt}"
+        return "$chapterId|$segmentIndex|${settings.homeGpuUrl}|${settings.engineMode}|${settings.lockVoiceConsistency}|${profile.voiceSeed}|${profile.androidPitch}|${profile.androidRate}|${seg?.emotion}"
     }
 
     private fun saveProgressNow() {
@@ -1357,7 +1232,8 @@ class NovelPlaybackManager(
         saveProgressNow()
         activeLoadJob?.cancel()
         openChapterJob?.cancel()
-        prepareChapterAudioJob?.cancel()
+        chapterGenerationJob?.cancel()
+        AudioGenerationService.stop(appContext)
         analyzeJob?.cancel()
         nextChapterAnalyzeJob?.cancel()
         nextChapterAudioJob?.cancel()

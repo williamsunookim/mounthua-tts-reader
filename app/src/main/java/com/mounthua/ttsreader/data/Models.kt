@@ -19,16 +19,8 @@ enum class CharacterAgeGroup {
     UNKNOWN
 }
 
-enum class LlmProvider {
-    CHATGPT_OAUTH,
-    GEMINI_API
-}
-
 enum class TtsEngineMode {
-    SUPERTONIC,
     HOME_GPU,
-    GEMINI_TTS,
-    OPENAI_TTS,
     ANDROID_TTS
 }
 
@@ -111,24 +103,15 @@ data class ChatGptAuthSession(
 }
 
 data class AppSettings(
-    val llmProvider: LlmProvider = LlmProvider.CHATGPT_OAUTH,
     val chatGptModel: String = "",
     val apiKeyModel: String = "",
     val chatGptCustomClientId: String = "",
     val openAiApiKey: String = "",
-    val geminiApiKey: String = "",
-    val engineMode: TtsEngineMode = TtsEngineMode.SUPERTONIC,
+    val engineMode: TtsEngineMode = TtsEngineMode.HOME_GPU,
     val homeGpuUrl: String = "",
-    val geminiDrama: Boolean = false,
-    val autoFallbackToAndroid: Boolean = true,
-    val analysisModel: String = "gemini-2.5-flash",
-    val ttsModel: String = "gemini-3.8-flash-tts",
-    val openAiTtsModel: String = "gpt-4o-mini-tts",
-    val ttsTemperature: Float = 0.15f,
     val lockVoiceConsistency: Boolean = true,
     val playbackSpeed: Float = 1.0f,
     val prefetchCount: Int = 2,
-    val preRenderWholeChapter: Boolean = true,
     val autoAnalyzeOnOpen: Boolean = true,
     val darkTheme: Boolean = true
 )

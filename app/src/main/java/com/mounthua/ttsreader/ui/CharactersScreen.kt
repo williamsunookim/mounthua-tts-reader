@@ -25,15 +25,10 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExposedDropdownMenuBox
-import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
@@ -58,7 +53,6 @@ import com.mounthua.ttsreader.data.CharacterAgeGroup
 import com.mounthua.ttsreader.data.CharacterGender
 import com.mounthua.ttsreader.data.CharacterProfile
 import com.mounthua.ttsreader.data.MountHuaPresets
-import com.mounthua.ttsreader.tts.OpenAiTtsClient
 import com.mounthua.ttsreader.ui.theme.IosHairlineDivider
 import com.mounthua.ttsreader.ui.theme.IosLargeTitleHeader
 
@@ -96,7 +90,7 @@ fun CharactersScreen(
         item {
             IosLargeTitleHeader(
                 title = "인물 보이스",
-                subtitle = "인물별 고정 시드(seed)와 성우 규격 카드로 음색 일관성 유지",
+                subtitle = "인물별 고정 시드(seed)와 불변 성우 규격 카드로 음색 일관성 유지",
                 trailing = {
                     Surface(
                         onClick = {
@@ -151,7 +145,6 @@ fun CharactersScreen(
 
         item { Spacer(Modifier.height(8.dp)) }
 
-        // iOS Contacts style inset grouped list
         item {
             Surface(
                 shape = RoundedCornerShape(16.dp),
@@ -206,9 +199,6 @@ private fun IosCharacterRow(
     onEdit: () -> Unit
 ) {
     val accent = Color(profile.colorHex)
-    val voiceInfo = remember(profile.geminiVoice) {
-        MountHuaPresets.geminiVoices.firstOrNull { it.name == profile.geminiVoice }
-    }
 
     Row(
         modifier = Modifier
@@ -245,7 +235,7 @@ private fun IosCharacterRow(
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Text(
-                    text = "${profile.geminiVoice}${voiceInfo?.let { " · ${it.traitKo}" } ?: ""}",
+                    text = "시드 #${profile.voiceSeed}",
                     fontSize = 12.sp,
                     color = accent,
                     fontWeight = FontWeight.Medium
@@ -259,7 +249,7 @@ private fun IosCharacterRow(
                 overflow = TextOverflow.Ellipsis
             )
             Text(
-                text = "OpenAI: ${profile.openaiVoice} · 시드 #${profile.voiceSeed} · 기기 피치 ${"%.2f".format(profile.androidPitch)}",
+                text = "기기 TTS: 피치 ${"%.2f".format(profile.androidPitch)} · 속도 ${"%.2f".format(profile.androidRate)}",
                 fontSize = 11.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
             )
@@ -283,7 +273,6 @@ private fun IosCharacterRow(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun CharacterEditDialog(
     initial: CharacterProfile,
@@ -297,21 +286,15 @@ private fun CharacterEditDialog(
     var gender by remember { mutableStateOf(initial.gender) }
     var personality by remember { mutableStateOf(initial.personality) }
     var actingPrompt by remember { mutableStateOf(initial.actingPrompt) }
-    var geminiVoice by remember { mutableStateOf(initial.geminiVoice) }
-    var openaiVoice by remember { mutableStateOf(initial.openaiVoice) }
     var voiceSeedText by remember { mutableStateOf(initial.voiceSeed.toString()) }
     var pitch by remember { mutableFloatStateOf(initial.androidPitch) }
     var rate by remember { mutableFloatStateOf(initial.androidRate) }
-    var geminiDropdown by remember { mutableStateOf(false) }
-    var openaiDropdown by remember { mutableStateOf(false) }
 
     fun buildDraft(): CharacterProfile = initial.copy(
         name = name.trim(),
         gender = gender,
         personality = personality.trim(),
         actingPrompt = actingPrompt.trim(),
-        geminiVoice = geminiVoice,
-        openaiVoice = openaiVoice,
         voiceSeed = voiceSeedText.toIntOrNull() ?: initial.voiceSeed,
         androidPitch = pitch,
         androidRate = rate
@@ -351,77 +334,6 @@ private fun CharacterEditDialog(
                     }
                 }
 
-                ExposedDropdownMenuBox(
-                    expanded = geminiDropdown,
-                    onExpandedChange = { geminiDropdown = it }
-                ) {
-                    val selectedInfo = MountHuaPresets.geminiVoices.firstOrNull { it.name == geminiVoice }
-                    OutlinedTextField(
-                        value = "$geminiVoice (${selectedInfo?.traitKo ?: ""})",
-                        onValueChange = {},
-                        readOnly = true,
-                        label = { Text("Gemini AI 보이스 (30종)") },
-                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = geminiDropdown) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .menuAnchor(MenuAnchorType.PrimaryNotEditable)
-                    )
-                    ExposedDropdownMenu(
-                        expanded = geminiDropdown,
-                        onDismissRequest = { geminiDropdown = false }
-                    ) {
-                        MountHuaPresets.geminiVoices.forEach { info ->
-                            DropdownMenuItem(
-                                text = {
-                                    Column {
-                                        Text("${info.name} · ${info.traitKo}", fontWeight = FontWeight.SemiBold)
-                                        Text(
-                                            info.descriptionKo,
-                                            fontSize = 11.sp,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                },
-                                onClick = {
-                                    geminiVoice = info.name
-                                    geminiDropdown = false
-                                }
-                            )
-                        }
-                    }
-                }
-
-                ExposedDropdownMenuBox(
-                    expanded = openaiDropdown,
-                    onExpandedChange = { openaiDropdown = it }
-                ) {
-                    val selectedDesc = OpenAiTtsClient.openAiVoices.firstOrNull { it.first == openaiVoice }?.second ?: ""
-                    OutlinedTextField(
-                        value = "$openaiVoice ($selectedDesc)",
-                        onValueChange = {},
-                        readOnly = true,
-                        label = { Text("OpenAI TTS 보이스") },
-                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = openaiDropdown) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .menuAnchor(MenuAnchorType.PrimaryNotEditable)
-                    )
-                    ExposedDropdownMenu(
-                        expanded = openaiDropdown,
-                        onDismissRequest = { openaiDropdown = false }
-                    ) {
-                        OpenAiTtsClient.openAiVoices.forEach { (vName, desc) ->
-                            DropdownMenuItem(
-                                text = { Text("$vName · $desc") },
-                                onClick = {
-                                    openaiVoice = vName
-                                    openaiDropdown = false
-                                }
-                            )
-                        }
-                    }
-                }
-
                 OutlinedTextField(
                     value = voiceSeedText,
                     onValueChange = { voiceSeedText = it.filter { ch -> ch.isDigit() }.take(7) },
@@ -441,7 +353,7 @@ private fun CharacterEditDialog(
                 OutlinedTextField(
                     value = actingPrompt,
                     onValueChange = { actingPrompt = it },
-                    label = { Text("불변 성우 규격 카드 (고정 음색 지시)") },
+                    label = { Text("불변 성우 규격 카드 (Qwen3 고정 음색 지시)") },
                     modifier = Modifier.fillMaxWidth(),
                     maxLines = 3
                 )

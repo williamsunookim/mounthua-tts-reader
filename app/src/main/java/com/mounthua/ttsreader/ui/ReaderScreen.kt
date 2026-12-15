@@ -27,11 +27,13 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -62,7 +64,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mounthua.ttsreader.data.CharacterProfile
 import com.mounthua.ttsreader.data.DialogueSegment
-import com.mounthua.ttsreader.data.LlmProvider
 import com.mounthua.ttsreader.data.MountHuaPresets
 import com.mounthua.ttsreader.data.SegmentType
 import com.mounthua.ttsreader.data.TtsEngineMode
@@ -126,7 +127,6 @@ fun ReaderScreen(
 
     val chapter = state.chapter!!
     val book = state.book!!
-    val llmLabel = if (settings.llmProvider == LlmProvider.CHATGPT_OAUTH) "ChatGPT" else "Gemini"
 
     Column(modifier = modifier.fillMaxSize()) {
         // Apple Books style compact translucent navigation bar
@@ -228,9 +228,9 @@ fun ReaderScreen(
                             }
                             Text(
                                 text = when {
-                                    state.isAnalyzingChapter -> "$llmLabel 분석 중..."
-                                    chapter.isAnalyzed -> "$llmLabel 분석 저장됨"
-                                    else -> "$llmLabel 1화 분석"
+                                    state.isAnalyzingChapter -> "분석 중..."
+                                    chapter.isAnalyzed -> "GPT 완료"
+                                    else -> "GPT 분석"
                                 },
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Medium,
@@ -239,24 +239,58 @@ fun ReaderScreen(
                         }
                     }
 
+                    // Dedicated Audio Generation / Stop button (independent of Play/Pause!)
                     Surface(
-                        onClick = { viewModel.cycleEngineQuick() },
+                        onClick = {
+                            if (state.isGeneratingChapterAudio) {
+                                viewModel.playbackManager.stopChapterAudioGeneration()
+                            } else {
+                                viewModel.playbackManager.startChapterAudioGeneration()
+                            }
+                        },
+                        shape = CircleShape,
+                        color = if (state.isGeneratingChapterAudio) {
+                            MaterialTheme.colorScheme.error.copy(alpha = 0.18f)
+                        } else {
+                            MaterialTheme.colorScheme.secondary.copy(alpha = 0.18f)
+                        }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (state.isGeneratingChapterAudio) Icons.Rounded.Stop else Icons.Rounded.GraphicEq,
+                                contentDescription = null,
+                                tint = if (state.isGeneratingChapterAudio) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.secondary,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = if (state.isGeneratingChapterAudio) "생성 중지" else "음성 생성",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (state.isGeneratingChapterAudio) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.secondary
+                            )
+                        }
+                    }
+
+                    // Manual engine toggle ONLY (Home GPU Qwen3 <-> Device TTS)
+                    Surface(
+                        onClick = { viewModel.toggleEngineManual() },
                         shape = CircleShape,
                         color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
                     ) {
                         val engineText = when (settings.engineMode) {
-                            TtsEngineMode.SUPERTONIC -> "Supertonic · 로컬"
-                            TtsEngineMode.HOME_GPU -> "집 GPU · 감정"
-                            TtsEngineMode.GEMINI_TTS -> "Gemini AI 보이스"
-                            TtsEngineMode.OPENAI_TTS -> "OpenAI 보이스"
-                            TtsEngineMode.ANDROID_TTS -> "기기 TTS (무료)"
+                            TtsEngineMode.HOME_GPU -> "집 GPU"
+                            TtsEngineMode.ANDROID_TTS -> "기기 TTS"
                         }
                         Text(
                             text = engineText,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                         )
                     }
 
@@ -290,38 +324,53 @@ fun ReaderScreen(
             }
         }
 
-        // Full-chapter pre-render progress banner (Apple HIG style)
-        if (state.isPreparingChapterAudio) {
+        // Persistent background chapter audio generation progress banner (runs independently of Play/Pause & app exit)
+        if (state.isGeneratingChapterAudio) {
             val total = state.chapterAudioProgressTotal.coerceAtLeast(1)
             val done = state.chapterAudioProgressDone.coerceIn(0, total)
             val ratio = done.toFloat() / total.toFloat()
             Surface(
-                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
                 tonalElevation = 0.dp
             ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         CircularProgressIndicator(
-                            modifier = Modifier.size(15.dp),
+                            modifier = Modifier.size(14.dp),
                             strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.primary
+                            color = MaterialTheme.colorScheme.secondary
                         )
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            text = "무끊김 재생을 위해 현재 화 음성 생성 중... ($done/$total)",
+                            text = "${state.generatingChapterTitle} 음성 생성 중 ($done/$total)",
                             fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
+                        Surface(
+                            onClick = { viewModel.playbackManager.stopChapterAudioGeneration() },
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.error.copy(alpha = 0.16f)
+                        ) {
+                            Text(
+                                text = "생성 중지",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
                     }
                     LinearProgressIndicator(
                         progress = { ratio },
@@ -329,37 +378,14 @@ fun ReaderScreen(
                             .fillMaxWidth()
                             .height(4.dp)
                             .clip(RoundedCornerShape(2.dp)),
-                        color = MaterialTheme.colorScheme.primary,
+                        color = MaterialTheme.colorScheme.secondary,
                         trackColor = MaterialTheme.colorScheme.surfaceVariant
                     )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        TextButton(
-                            onClick = { viewModel.playbackManager.cancelChapterAudioPreparation() },
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
-                        ) {
-                            Text("중지", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        if (done >= 1) {
-                            Spacer(Modifier.width(6.dp))
-                            Surface(
-                                onClick = { viewModel.playbackManager.playNowWhilePreparing() },
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.primary
-                            ) {
-                                Text(
-                                    text = "지금 바로 듣기",
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = Color.White,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
-                                )
-                            }
-                        }
-                    }
+                    Text(
+                        text = "재생·일시정지하거나 앱을 나가도 중지를 누르기 전까지 백그라운드에서 계속 생성됩니다.",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
         }
@@ -441,7 +467,7 @@ fun ReaderScreen(
                 characters[seg.speakerName] ?: MountHuaPresets.defaultCharacters.first()
             },
             isPlaying = state.isPlaying,
-            isSynthesizing = state.isSynthesizing || state.isPreparingChapterAudio,
+            isSynthesizing = state.isSynthesizing,
             activeEngineUsed = state.activeEngineUsed,
             playbackSpeed = settings.playbackSpeed,
             positionMs = state.currentPositionMs,
@@ -675,7 +701,7 @@ fun ReaderScreen(
                             Text(ch.name, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
                             Spacer(Modifier.weight(1f))
                             Text(
-                                text = "${ch.geminiVoice} / ${ch.openaiVoice}",
+                                text = "seed #${ch.voiceSeed}",
                                 fontSize = 12.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -923,16 +949,10 @@ private fun IosPlayerDeck(
 
                 activeEngineUsed?.let { used ->
                     val desc = when (used) {
-                        TtsEngineMode.SUPERTONIC ->
-                            "Supertonic · ${currentProfile?.let { com.mounthua.ttsreader.tts.localVoice(it) }.orEmpty()} · 기기 내 합성"
                         TtsEngineMode.HOME_GPU ->
-                            "집 GPU (Qwen3-TTS · 감정 연기 · seed ${currentProfile?.voiceSeed}) · 길게 눌러 재녹음"
-                        TtsEngineMode.GEMINI_TTS ->
-                            "Gemini AI (${currentProfile?.geminiVoice} · seed ${currentProfile?.voiceSeed}) · 길게 눌러 재녹음/화자변경"
-                        TtsEngineMode.OPENAI_TTS ->
-                            "OpenAI TTS (${currentProfile?.openaiVoice}) · 영구 볼트 캐시 · 길게 눌러 재녹음"
+                            "집 GPU (Qwen3-TTS · 감정 연기 · seed ${currentProfile?.voiceSeed}) · 길게 눌러 재녹음/화자변경"
                         TtsEngineMode.ANDROID_TTS ->
-                            "기기 TTS (피치 ${"%.2f".format(currentProfile?.androidPitch ?: 1f)}) · 길게 눌러 화자변경"
+                            "기기 TTS (수동 모드 · 피치 ${"%.2f".format(currentProfile?.androidPitch ?: 1f)}) · 길게 눌러 화자변경"
                     }
                     Text(
                         text = desc,
