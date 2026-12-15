@@ -258,7 +258,7 @@ class HybridTtsEngine(
         profile: CharacterProfile,
         settings: AppSettings
     ): String {
-        return "${settings.homeGpuUrl}|${settings.geminiDrama}|${settings.geminiApiKey.isNotBlank()}|${local.install.value.ready}|${settings.engineMode}|${settings.ttsModel}|${settings.openAiTtsModel}|${settings.lockVoiceConsistency}|${"%.2f".format(settings.ttsTemperature)}|${profile.name}|${profile.geminiVoice}|${profile.openaiVoice}|${profile.voiceSeed}|${profile.androidPitch}|${profile.androidRate}|${segment.chapterId}|${segment.segmentIndex}|${segment.emotion}|${segment.text.hashCode()}"
+        return "${settings.homeGpuUrl}|${settings.geminiDrama}|${settings.geminiApiKey.isNotBlank()}|${local.install.value.ready}|${settings.engineMode}|${settings.ttsModel}|${settings.openAiTtsModel}|${settings.lockVoiceConsistency}|${"%.2f".format(settings.ttsTemperature)}|${profile.name}|${profile.geminiVoice}|${profile.openaiVoice}|${profile.voiceSeed}|${profile.androidPitch}|${profile.androidRate}|${segment.chapterId}|${segment.segmentIndex}|${segment.emotion}|${segment.actingNote}|${profile.actingPrompt}|${segment.text.hashCode()}"
     }
 
     fun release() {

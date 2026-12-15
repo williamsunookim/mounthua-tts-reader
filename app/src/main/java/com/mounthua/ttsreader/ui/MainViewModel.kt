@@ -229,7 +229,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val state = playbackState.value
         val chapter = state.chapter ?: return
         val updated = state.segments.map { seg ->
-            if (seg.segmentIndex == segmentIndex) seg.copy(speakerName = newSpeakerName) else seg
+            if (seg.segmentIndex == segmentIndex) seg.copy(speakerName = newSpeakerName, speakerLocked = true, actingNote = "") else seg
         }
         viewModelScope.launch {
             withContext(Dispatchers.IO) {

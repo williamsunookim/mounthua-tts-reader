@@ -42,6 +42,7 @@ class OpenAiDialogueAnalyzer(
         model: String,
         segments: List<DialogueSegment>,
         existingCharacters: List<CharacterProfile>,
+        previousScene: String = "",
         onProgress: (completed: Int, total: Int) -> Unit = { _, _ -> }
     ): AnalysisResult = withContext(Dispatchers.IO) {
         if (bearerToken.isBlank() || segments.isEmpty()) {
@@ -52,36 +53,44 @@ class OpenAiDialogueAnalyzer(
         val knownChars = existingCharacters.associateBy { it.name }.toMutableMap()
         val newlyDiscovered = mutableListOf<CharacterProfile>()
 
-        // Large 50-segment chunks minimize API requests (~1-2 requests per chapter for 1,000-chapter novels)
-        val chunkSize = 50
+        var memory = previousScene
+        var memo = ""
+        var repairAvailable = true
         var offset = 0
         while (offset < segments.size) {
-            val end = (offset + chunkSize).coerceAtMost(segments.size)
-            val contextStart = (offset - 4).coerceAtLeast(0)
-            val contextLines = segments.subList(contextStart, offset)
-            val targetLines = segments.subList(offset, end)
-
-            val prunedChars = pruneRelevantCharacters(knownChars.values, segments)
-            val prompt = GeminiDialogueAnalyzer.buildSharedBatchPrompt(
-                knownCharacters = prunedChars,
-                contextLines = contextLines,
-                targetLines = targetLines
-            )
-
-            val jsonText = requestJson(bearerToken, model, prompt)
-            GeminiDialogueAnalyzer.parseAndApplyBatchResponseStatic(
-                jsonText = jsonText,
-                updatedMap = updatedMap,
-                knownChars = knownChars,
-                newlyDiscovered = newlyDiscovered
-            )
-
+            val end = SceneAnalysis.end(segments, offset)
+            val batch = segments.subList(offset, end)
+            val targets = batch.filter { it.segmentType != SegmentType.NARRATION }
+                .mapTo(linkedSetOf()) { it.segmentIndex }
+            if (targets.isNotEmpty()) {
+                val before = segments.subList(maxOf(0, offset - 6), offset)
+                    .map { updatedMap.getValue(it.segmentIndex) }
+                val after = segments.subList(end, minOf(segments.size, end + 3))
+                fun analyze(lines: List<DialogueSegment>, wanted: Set<Int>): String {
+                    val prompt = SceneAnalysis.prompt(lines, before, after, knownChars.values, memory, wanted)
+                    val json = requestJson(bearerToken, model, prompt)
+                    return SceneAnalysis.apply(json, wanted, updatedMap, knownChars, newlyDiscovered)
+                }
+                memo = try {
+                    analyze(batch, targets)
+                } catch (e: SceneAnalysis.Missing) {
+                    if (!repairAvailable || e.indices.size > 8) throw e
+                    repairAvailable = false
+                    val nearby = batch.filterIndexed { i, _ ->
+                        (maxOf(i - 1, 0)..minOf(i + 1, batch.lastIndex)).any { batch[it].segmentIndex in e.indices }
+                    }
+                    analyze(nearby, e.indices)
+                    // Repair only sees excerpts, so never carry its summary forward.
+                    ""
+                }
+            } else {
+                memo = batch.joinToString(" ") { it.text }.takeLast(90)
+            }
+            memory = memo
             offset = end
             onProgress(offset, segments.size)
         }
-
-        val finalSegments = segments.map { orig -> updatedMap[orig.segmentIndex] ?: orig }
-        AnalysisResult(finalSegments, newlyDiscovered)
+        AnalysisResult(segments.map { updatedMap.getValue(it.segmentIndex) }, newlyDiscovered, memo)
     }
 
     private fun requestJson(bearerToken: String, model: String, prompt: String): String {

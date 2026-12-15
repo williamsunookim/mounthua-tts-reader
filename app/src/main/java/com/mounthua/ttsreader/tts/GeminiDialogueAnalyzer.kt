@@ -18,7 +18,8 @@ import java.util.concurrent.TimeUnit
 
 data class AnalysisResult(
     val segments: List<DialogueSegment>,
-    val newlyDiscoveredCharacters: List<CharacterProfile>
+    val newlyDiscoveredCharacters: List<CharacterProfile>,
+    val memo: String = ""
 )
 
 class GeminiDialogueAnalyzer(
@@ -319,7 +320,7 @@ $targetBlock
                 val idx = item.optInt("i", -1)
                 val existing = updatedMap[idx] ?: continue
                 val rawSpeaker = item.optString("speaker", existing.speakerName).trim()
-                val speaker = if (existing.segmentType == SegmentType.NARRATION) {
+                val speaker = if (existing.speakerLocked) existing.speakerName else if (existing.segmentType == SegmentType.NARRATION) {
                     MountHuaPresets.NARRATOR_NAME
                 } else {
                     rawSpeaker.ifBlank { existing.speakerName }

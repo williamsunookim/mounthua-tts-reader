@@ -406,6 +406,7 @@ class NovelPlaybackManager(
             try {
                 val existingChars = withContext(Dispatchers.IO) { database.getAllCharacters() }
                 val result = runLlmAnalysis(
+                    chapter = chapter,
                     settings = settings,
                     segments = segments,
                     existingCharacters = existingChars,
@@ -420,7 +421,7 @@ class NovelPlaybackManager(
                     for (newChar in result.newlyDiscoveredCharacters) {
                         database.upsertCharacter(newChar)
                     }
-                    database.saveSegments(chapter.id, result.segments, markAnalyzed = true)
+                    database.saveSegments(chapter.id, result.segments, markAnalyzed = true, memo = result.memo)
                 }
 
                 reloadCharacters()
@@ -482,6 +483,7 @@ class NovelPlaybackManager(
     }
 
     private suspend fun runLlmAnalysis(
+        chapter: ChapterContent,
         settings: com.mounthua.ttsreader.data.AppSettings,
         segments: List<DialogueSegment>,
         existingCharacters: List<CharacterProfile>,
@@ -500,6 +502,7 @@ class NovelPlaybackManager(
                     }
                 }
                 openAiAnalyzer.analyzeChapter(
+                    previousScene = withContext(Dispatchers.IO) { database.previousScene(chapter) },
                     bearerToken = token,
                     model = if (settings.openAiApiKey.isNotBlank()) settings.apiKeyModel else settings.chatGptModel,
                     segments = segments,
@@ -598,6 +601,7 @@ class NovelPlaybackManager(
 
                 val existingChars = withContext(Dispatchers.IO) { database.getAllCharacters() }
                 val result = runLlmAnalysis(
+                    chapter = nextChapter,
                     settings = settings,
                     segments = nextSegments,
                     existingCharacters = existingChars,
@@ -620,7 +624,7 @@ class NovelPlaybackManager(
                     for (newChar in result.newlyDiscoveredCharacters) {
                         database.upsertCharacter(newChar)
                     }
-                    database.saveSegments(nextChapter.id, result.segments, markAnalyzed = true)
+                    database.saveSegments(nextChapter.id, result.segments, markAnalyzed = true, memo = result.memo)
                 }
 
                 reloadCharacters()
@@ -1299,7 +1303,7 @@ class NovelPlaybackManager(
         val seg = _state.value.segments.getOrNull(segmentIndex)
         val speaker = seg?.speakerName.orEmpty()
         val profile = getCharacterProfile(speaker)
-        return "$chapterId|$segmentIndex|${settings.homeGpuUrl}|${ttsEngine.local.install.value.ready}|${settings.engineMode}|${settings.geminiDrama}|${settings.geminiApiKey.isNotBlank()}|${settings.ttsModel}|${settings.openAiTtsModel}|${settings.lockVoiceConsistency}|${profile.geminiVoice}|${profile.openaiVoice}|${profile.voiceSeed}|${profile.androidPitch}|${profile.androidRate}|${seg?.emotion}"
+        return "$chapterId|$segmentIndex|${settings.homeGpuUrl}|${ttsEngine.local.install.value.ready}|${settings.engineMode}|${settings.geminiDrama}|${settings.geminiApiKey.isNotBlank()}|${settings.ttsModel}|${settings.openAiTtsModel}|${settings.lockVoiceConsistency}|${profile.geminiVoice}|${profile.openaiVoice}|${profile.voiceSeed}|${profile.androidPitch}|${profile.androidRate}|${seg?.emotion}|${seg?.actingNote}|$speaker|${profile.actingPrompt}"
     }
 
     private fun saveProgressNow() {

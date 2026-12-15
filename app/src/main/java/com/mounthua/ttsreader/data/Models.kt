@@ -69,7 +69,8 @@ data class DialogueSegment(
     val segmentType: SegmentType,
     val speakerName: String,
     val emotion: String = "",
-    val actingNote: String = ""
+    val actingNote: String = "",
+    val speakerLocked: Boolean = false
 )
 
 data class CharacterProfile(

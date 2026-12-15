@@ -47,6 +47,7 @@ class NovelDatabase(context: Context) : SQLiteOpenHelper(
                 raw_text TEXT NOT NULL,
                 char_count INTEGER NOT NULL,
                 is_analyzed INTEGER NOT NULL DEFAULT 0,
+                scene_memo TEXT NOT NULL DEFAULT '',
                 FOREIGN KEY(book_id) REFERENCES books(id) ON DELETE CASCADE
             )
             """.trimIndent()
@@ -64,6 +65,7 @@ class NovelDatabase(context: Context) : SQLiteOpenHelper(
                 speaker_name TEXT NOT NULL,
                 emotion TEXT NOT NULL DEFAULT '',
                 acting_note TEXT NOT NULL DEFAULT '',
+                speaker_locked INTEGER NOT NULL DEFAULT 0,
                 FOREIGN KEY(chapter_id) REFERENCES chapters(id) ON DELETE CASCADE
             )
             """.trimIndent()
@@ -94,6 +96,10 @@ class NovelDatabase(context: Context) : SQLiteOpenHelper(
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 3) {
+            db.execSQL("ALTER TABLE segments ADD COLUMN speaker_locked INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE chapters ADD COLUMN scene_memo TEXT NOT NULL DEFAULT ''")
+        }
         if (oldVersion < 2) {
             runCatching {
                 db.execSQL("ALTER TABLE characters ADD COLUMN openai_voice TEXT NOT NULL DEFAULT 'onyx'")
@@ -285,7 +291,7 @@ class NovelDatabase(context: Context) : SQLiteOpenHelper(
     fun getSegments(chapterId: Long): List<DialogueSegment> {
         val list = mutableListOf<DialogueSegment>()
         readableDatabase.rawQuery(
-            "SELECT id, chapter_id, segment_index, text, segment_type, speaker_name, emotion, acting_note FROM segments WHERE chapter_id = ? ORDER BY segment_index ASC",
+            "SELECT id, chapter_id, segment_index, text, segment_type, speaker_name, emotion, acting_note, speaker_locked FROM segments WHERE chapter_id = ? ORDER BY segment_index ASC",
             arrayOf(chapterId.toString())
         ).use { c ->
             while (c.moveToNext()) {
@@ -298,7 +304,8 @@ class NovelDatabase(context: Context) : SQLiteOpenHelper(
                         segmentType = SegmentType.valueOf(c.getString(4)),
                         speakerName = c.getString(5),
                         emotion = c.getString(6),
-                        actingNote = c.getString(7)
+                        actingNote = c.getString(7),
+                        speakerLocked = c.getInt(8) != 0
                     )
                 )
             }
@@ -306,13 +313,24 @@ class NovelDatabase(context: Context) : SQLiteOpenHelper(
         return list
     }
 
-    fun saveSegments(chapterId: Long, segments: List<DialogueSegment>, markAnalyzed: Boolean) {
+    fun previousScene(chapter: ChapterContent): String {
+        val previous = getChapter(chapter.bookId, chapter.chapterIndex - 1) ?: return ""
+        if (!previous.isAnalyzed) return ""
+        val memo = readableDatabase.rawQuery("SELECT scene_memo FROM chapters WHERE id = ?",
+            arrayOf(previous.id.toString())).use { if (it.moveToFirst()) it.getString(0) else "" }
+        if (memo.isNotBlank()) return memo
+        return getSegments(previous.id).takeLast(3).joinToString(" ") {
+            "${it.speakerName}:${it.text}"
+        }.takeLast(90)
+    }
+
+    fun saveSegments(chapterId: Long, segments: List<DialogueSegment>, markAnalyzed: Boolean, memo: String = "") {
         val db = writableDatabase
         db.beginTransaction()
         try {
             db.delete("segments", "chapter_id = ?", arrayOf(chapterId.toString()))
             val stmt = db.compileStatement(
-                "INSERT INTO segments(chapter_id, segment_index, text, segment_type, speaker_name, emotion, acting_note) VALUES(?, ?, ?, ?, ?, ?, ?)"
+                "INSERT INTO segments(chapter_id, segment_index, text, segment_type, speaker_name, emotion, acting_note, speaker_locked) VALUES(?, ?, ?, ?, ?, ?, ?, ?)"
             )
             for (seg in segments) {
                 stmt.clearBindings()
@@ -323,10 +341,12 @@ class NovelDatabase(context: Context) : SQLiteOpenHelper(
                 stmt.bindString(5, seg.speakerName)
                 stmt.bindString(6, seg.emotion)
                 stmt.bindString(7, seg.actingNote)
+                stmt.bindLong(8, if (seg.speakerLocked) 1L else 0L)
                 stmt.executeInsert()
             }
             val cv = ContentValues().apply {
                 put("is_analyzed", if (markAnalyzed) 1 else 0)
+                put("scene_memo", memo.take(90))
             }
             db.update("chapters", cv, "id = ?", arrayOf(chapterId.toString()))
             db.setTransactionSuccessful()
@@ -398,6 +418,6 @@ class NovelDatabase(context: Context) : SQLiteOpenHelper(
 
     companion object {
         private const val DB_NAME = "mounthua_tts_reader.db"
-        private const val DB_VERSION = 2
+        private const val DB_VERSION = 3
     }
 }

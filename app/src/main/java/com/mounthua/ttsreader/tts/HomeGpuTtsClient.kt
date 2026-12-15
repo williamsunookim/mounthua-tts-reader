@@ -54,10 +54,16 @@ class HomeGpuTtsClient(
         if (baseUrl.isBlank() || spokenText.isBlank()) return null
         val normalizedEmotion = GeminiTtsClient.normalizeEmotion(segment.emotion)
         val anchor = profile.actingPrompt.ifBlank { profile.personality }
-        val actingForRequest = if (lockVoiceConsistency) anchor else {
-            listOf(anchor, segment.actingNote).filter { it.isNotBlank() }.joinToString(". ")
-        }
+        val actingForRequest = direction(anchor, segment, lockVoiceConsistency)
         return "homegpu|$baseUrl|${profile.name}|${profile.voiceSeed}|$normalizedEmotion|$actingForRequest|${segment.segmentType}|$spokenText"
+    }
+
+    private fun direction(anchor: String, segment: DialogueSegment, locked: Boolean): String {
+        if (segment.segmentType == com.mounthua.ttsreader.data.SegmentType.NARRATION) return anchor
+        val note = segment.actingNote.trim().take(if (locked) 12 else 80)
+        if (note.isEmpty()) return anchor
+        return listOf(anchor, if (locked) "음색 유지, 말투만 $note" else note)
+            .filter { it.isNotBlank() }.joinToString(". ")
     }
 
     fun isCached(
@@ -85,9 +91,7 @@ class HomeGpuTtsClient(
 
         val normalizedEmotion = GeminiTtsClient.normalizeEmotion(segment.emotion)
         val anchor = profile.actingPrompt.ifBlank { profile.personality }
-        val actingForRequest = if (lockVoiceConsistency) anchor else {
-            listOf(anchor, segment.actingNote).filter { it.isNotBlank() }.joinToString(". ")
-        }
+        val actingForRequest = direction(anchor, segment, lockVoiceConsistency)
 
         val cacheKey = buildCacheKey(rawBaseUrl, segment, profile, lockVoiceConsistency)!!
         if (forceRegenerate) {
