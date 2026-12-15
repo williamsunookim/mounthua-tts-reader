@@ -174,7 +174,15 @@ def resolve_speaker(name: str, gender: str, age_group: str, seed: int) -> str:
     return available[0]
 
 
-def build_instruct(req: TtsRequest) -> str:
+def is_narration_request(speaker_name: str, segment_type: str) -> bool:
+    return speaker_name.strip() == "나레이터" or segment_type.upper() == "NARRATION"
+
+
+def build_instruct(req: TtsRequest) -> Optional[str]:
+    # Lock narrator strictly to neutral studio voice (no variable emotion prompt drift)
+    if is_narration_request(req.speaker, req.segment_type):
+        return None
+
     emotion_key = req.emotion.strip()
     emotion_cue = EMOTION_DIRECTIONS.get(emotion_key)
     if not emotion_cue:
@@ -186,8 +194,6 @@ def build_instruct(req: TtsRequest) -> str:
     parts.append(emotion_cue)
     if req.segment_type.upper() == "THOUGHT":
         parts.append("속마음 독백이므로 낮고 은밀하게 혼잣말하듯 발화해줘.")
-    elif req.segment_type.upper() == "NARRATION":
-        parts.append("무협 오디오북 해설자처럼 차분하고 몰입감 있게 읽어줘.")
     return " ".join(parts)
 
 
@@ -197,11 +203,40 @@ def wav_bytes_from_array(audio: np.ndarray, sample_rate: int) -> bytes:
     return buf.getvalue()
 
 
-def synthesize_sync(text: str, speaker: str, instruct: str, seed: int) -> bytes:
+def synthesize_sync(
+    text: str,
+    speaker: str,
+    instruct: Optional[str],
+    seed: int,
+    locked_narrator: bool = False,
+) -> bytes:
     model = load_model()
     torch.manual_seed(seed)
     if torch.cuda.is_available():
         torch.cuda.manual_seed_all(seed)
+
+    # Narrator uses ultra-low temperature + greedy subtalker to keep timbre/cadence identical across sentences.
+    # Characters keep moderate sampling so emotional acting stays expressive without drifting into another voice.
+    if locked_narrator:
+        gen_kwargs = {
+            "do_sample": True,
+            "temperature": 0.2,
+            "top_p": 0.65,
+            "top_k": 15,
+            "repetition_penalty": 1.08,
+            "subtalker_dosample": False,
+        }
+    else:
+        gen_kwargs = {
+            "do_sample": True,
+            "temperature": 0.55,
+            "top_p": 0.85,
+            "top_k": 30,
+            "repetition_penalty": 1.05,
+            "subtalker_dosample": True,
+            "subtalker_temperature": 0.45,
+            "subtalker_top_p": 0.8,
+        }
 
     with torch.inference_mode():
         wavs, sr = model.generate_custom_voice(
@@ -209,6 +244,7 @@ def synthesize_sync(text: str, speaker: str, instruct: str, seed: int) -> bytes:
             language="Korean",
             speaker=speaker,
             instruct=instruct,
+            **gen_kwargs,
         )
     audio = np.asarray(wavs[0], dtype=np.float32)
     return wav_bytes_from_array(audio, int(sr))
@@ -244,24 +280,37 @@ async def synthesize_endpoint(req: TtsRequest):
     if not text:
         raise HTTPException(status_code=400, detail="text is empty")
 
-    speaker = resolve_speaker(req.speaker, req.gender, req.age_group, req.seed)
+    narrator_locked = is_narration_request(req.speaker, req.segment_type)
+    narrator_override = os.environ.get("QWEN_NARRATOR_SPEAKER", "").strip()
+    speaker = (
+        resolve_speaker(narrator_override, "UNKNOWN", "ADULT", req.seed)
+        if (narrator_locked and narrator_override)
+        else resolve_speaker(req.speaker, req.gender, req.age_group, req.seed)
+    )
     instruct = build_instruct(req)
 
     cache_key = hashlib.sha256(
-        f"{_loaded_model_id}|{speaker}|{req.seed}|{instruct}|{text}".encode("utf-8")
+        f"v2|{_loaded_model_id}|{speaker}|{narrator_locked}|{req.seed}|{instruct or ''}|{text}".encode("utf-8")
     ).hexdigest()[:32]
     cache_file = _cache_dir / f"{cache_key}.wav"
 
     if not req.force_regenerate and cache_file.is_file() and cache_file.stat().st_size > 44:
         return Response(content=cache_file.read_bytes(), media_type="audio/wav")
 
-    effective_seed = req.seed if not req.force_regenerate else (req.seed + int(time.time() * 1000) % 997 + 1)
+    effective_seed = (
+        100001
+        if (narrator_locked and not req.force_regenerate)
+        else (req.seed if not req.force_regenerate else (req.seed + int(time.time() * 1000) % 997 + 1))
+    )
 
     async with _gpu_lock:
         t0 = time.time()
-        wav_bytes = await asyncio.to_thread(synthesize_sync, text, speaker, instruct, effective_seed)
+        wav_bytes = await asyncio.to_thread(
+            synthesize_sync, text, speaker, instruct, effective_seed, narrator_locked
+        )
         elapsed = time.time() - t0
-        print(f"[TTS] {req.speaker}({speaker}) | {req.emotion} | {len(text)}자 | {elapsed:.2f}s")
+        mode_tag = "NARRATOR-LOCK" if narrator_locked else req.emotion
+        print(f"[TTS] {req.speaker}({speaker}) | {mode_tag} | {len(text)}자 | {elapsed:.2f}s")
 
     cache_file.write_bytes(wav_bytes)
     return Response(content=wav_bytes, media_type="audio/wav")
