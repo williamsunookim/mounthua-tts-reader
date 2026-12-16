@@ -353,7 +353,7 @@ private fun CharacterEditDialog(
                 OutlinedTextField(
                     value = actingPrompt,
                     onValueChange = { actingPrompt = it },
-                    label = { Text("불변 성우 규격 카드 (Qwen3 고정 음색 지시)") },
+                    label = { Text("불변 성우 규격 카드 (Qwen3 연기 지시)") },
                     modifier = Modifier.fillMaxWidth(),
                     maxLines = 3
                 )

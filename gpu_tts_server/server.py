@@ -1,5 +1,8 @@
 import asyncio
 import hashlib
+import gc
+import subprocess
+import tempfile
 import io
 import os
 import socket
@@ -84,7 +87,7 @@ class OpenAiSpeechRequest(BaseModel):
     response_format: str = "wav"
 
 
-app = FastAPI(title="Mount Hua Home GPU Emotional TTS Server (Faster Qwen3-TTS)")
+app = FastAPI(title="Mount Hua TTS · Fish S2 Pro / Qwen3")
 
 _model: Any = None
 _using_faster_backend: bool = False
@@ -323,9 +326,82 @@ def synthesize_sync(
     return wav_bytes_from_array(audio, int(sr))
 
 
-@app.on_event("startup")
-async def on_startup():
-    await asyncio.to_thread(load_model)
+ROOT = Path(__file__).resolve().parent
+FISH = ROOT / "models" / "fish"
+CLI = FISH / "bin" / "audiocpp_cli.exe"
+WEIGHTS = FISH / "fish.gguf"
+REFERENCE = "고요한 산길을 따라 한참을 걸었다. 바람에 실려 온 매화 향기가 어쩐지 낯익었다."
+TAGS = {
+    "능청": "[chuckles]", "분노": "[angry]", "냉정": "[cold tone]",
+    "당황": "[surprised]", "호쾌": "[laughing]", "슬픔": "[sad]",
+    "긴박": "[urgent]", "온화": "[gentle]", "속삭임": "[whisper]",
+}
+
+
+def fish_ready():
+    return (torch.cuda.is_available() and CLI.is_file() and WEIGHTS.is_file()
+            and (ROOT / "voices" / "ryan.wav").is_file())
+
+
+def fish_line(req):
+    narration = is_narration_request(req.speaker, req.segment_type)
+    voice = "ryan" if narration else resolve_speaker(
+        req.speaker, req.gender, req.age_group, req.seed).lower()
+    tag = TAGS.get(req.emotion.strip(), "")
+    if req.segment_type.upper() == "THOUGHT":
+        tag = "[whisper]"
+    text = req.text.strip().replace("[", "(").replace("]", ")")
+    return voice, text if narration or not tag else f"{tag} {text}"
+
+
+def render_fish(voice, text, seed):
+    global _model, _loaded_model_id
+    # The separate CUDA process needs the VRAM occupied by Qwen's graphs.
+    if _model is not None:
+        _model = None
+        _loaded_model_id = ""
+        gc.collect()
+        torch.cuda.empty_cache()
+    env = os.environ.copy()
+    env["PATH"] = str(Path(torch.__file__).parent / "lib") + os.pathsep + env["PATH"]
+    with tempfile.TemporaryDirectory(dir=_cache_dir) as tmp:
+        output = Path(tmp) / "speech.wav"
+        command = [str(CLI), "--task", "tts", "--family", "fish_audio",
+                   "--model", str(WEIGHTS), "--backend", "cuda", "--seed", str(seed),
+                   "--text", text, "--out", str(output), "--voice-ref",
+                   str(ROOT / "voices" / f"{voice}.wav"), "--reference-text", REFERENCE]
+        result = subprocess.run(command, cwd=FISH, env=env, capture_output=True,
+                                timeout=180, creationflags=subprocess.CREATE_NO_WINDOW)
+        if result.returncode or not output.is_file():
+            print(result.stderr[-1200:].decode(errors="replace"))
+            raise HTTPException(503, f"Fish 합성 실패 ({result.returncode}). CUDA 및 설치 상태를 확인하세요.")
+        audio, rate = sf.read(output, dtype="float32")
+        return wav_bytes_from_array(audio, rate)
+
+
+@app.post("/v1/tts/fish")
+async def fish_endpoint(req: TtsRequest):
+    if not req.text.strip() or len(req.text) > 4000:
+        raise HTTPException(400, "Fish 입력은 1~4000자여야 합니다.")
+    voice, text = fish_line(req)
+    seed = 42 if is_narration_request(req.speaker, req.segment_type) else req.seed % 2147483647
+    key = hashlib.sha256(f"fish-q4-v1|{voice}|{seed}|{text}".encode()).hexdigest()
+    path = _cache_dir / f"{key}.wav"
+    async with _gpu_lock:
+        if not req.force_regenerate and path.is_file() and path.stat().st_size > 44:
+            return Response(path.read_bytes(), media_type="audio/wav")
+        if not fish_ready():
+            raise HTTPException(503, "PC에서 install_fish.bat을 실행하고 NVIDIA GPU를 확인하세요.")
+        if req.force_regenerate:
+            seed = time.time_ns() % 2147483647
+        try:
+            data = await asyncio.to_thread(render_fish, voice, text, seed)
+        except subprocess.TimeoutExpired:
+            raise HTTPException(504, "Fish 합성 시간 초과")
+        temp = path.with_suffix(".tmp")
+        temp.write_bytes(data)
+        temp.replace(path)
+        return Response(data, media_type="audio/wav")
 
 
 @app.get("/health")
@@ -342,7 +418,8 @@ async def health():
         "backend": "faster-qwen3-tts (CUDA Graphs)" if _using_faster_backend else "qwen-tts (eager)",
         "free_vram_gb": free_gb,
         "total_vram_gb": total_gb,
-        "model": _loaded_model_id,
+        "model": _loaded_model_id or pick_model_id(),
+        "fish_ready": fish_ready(),
         "speakers": _supported_speakers,
     }
 
@@ -363,7 +440,7 @@ async def synthesize_endpoint(req: TtsRequest):
     instruct = build_instruct(req)
 
     cache_key = hashlib.sha256(
-        f"v4|{_loaded_model_id}|{speaker}|{narrator_locked}|{req.seed}|{instruct or ''}|{text}".encode("utf-8")
+        f"v4|{_loaded_model_id or pick_model_id()}|{speaker}|{narrator_locked}|{req.seed}|{instruct or ''}|{text}".encode("utf-8")
     ).hexdigest()[:32]
     cache_file = _cache_dir / f"{cache_key}.wav"
 
@@ -403,7 +480,7 @@ async def openai_compatible_speech(req: OpenAiSpeechRequest):
 
 def print_lan_urls(port: int):
     print("\n============================================================")
-    print("  화산낭독 집 GPU 감정 TTS 서버 (Faster Qwen3-TTS · CUDA Graphs)")
+    print("  화산낭독 집 GPU 감정 TTS 서버 (Fish S2 Pro / Qwen3)")
     print("============================================================")
     try:
         hostname = socket.gethostname()

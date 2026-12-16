@@ -34,6 +34,7 @@ class SettingsStore(context: Context) {
             chatGptCustomClientId = prefs.getString(KEY_CHATGPT_CUSTOM_CLIENT_ID, "") ?: "",
             openAiApiKey = prefs.getString(KEY_OPENAI_API_KEY, "") ?: "",
             engineMode = engineMode,
+            useFish = prefs.getBoolean("use_fish", true),
             homeGpuUrl = prefs.getString("home_gpu_url", "").orEmpty(),
             lockVoiceConsistency = prefs.getBoolean(KEY_LOCK_VOICE_CONSISTENCY, true),
             playbackSpeed = prefs.getFloat(KEY_PLAYBACK_SPEED, 1.0f).coerceIn(0.6f, 2.0f),
@@ -69,6 +70,7 @@ class SettingsStore(context: Context) {
             .putString("api_key_model", updated.apiKeyModel.trim())
             .putString(KEY_CHATGPT_CUSTOM_CLIENT_ID, updated.chatGptCustomClientId.trim())
             .putString(KEY_OPENAI_API_KEY, updated.openAiApiKey.trim())
+            .putBoolean("use_fish", updated.useFish)
             .putString("home_gpu_url", updated.homeGpuUrl.trim().trimEnd('/'))
             .putString(KEY_ENGINE_MODE, updated.engineMode.name)
             .putBoolean(KEY_LOCK_VOICE_CONSISTENCY, updated.lockVoiceConsistency)

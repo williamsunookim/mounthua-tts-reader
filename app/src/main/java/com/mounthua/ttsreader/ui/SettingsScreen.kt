@@ -89,7 +89,7 @@ fun SettingsScreen(
     ) {
         IosLargeTitleHeader(
             title = "설정",
-            subtitle = "ChatGPT 화자 분석 · 집 GPU Qwen3-TTS"
+            subtitle = "ChatGPT 화자 분석 · 집 GPU 음성"
         )
 
         // 1. ChatGPT 화자·성격 분석 LLM
@@ -312,9 +312,9 @@ fun SettingsScreen(
             )
         }
 
-        // 2. 음성 합성 엔진 (집 GPU Qwen3-TTS / 수동 기기 TTS 전용)
+        // 2. 음성 합성 엔진 (집 GPU 음성 / 수동 기기 TTS 전용)
         IosInsetSection(
-            header = "음성 합성 (집 GPU Qwen3-TTS · 수동 기기 TTS)",
+            header = "음성 합성 (집 GPU 음성 · 수동 기기 TTS)",
             footer = "집 GPU 연결이 실패해도 기기 TTS로 자동 전환하지 않습니다. 오프라인 비상용으로 기기 TTS를 쓰고 싶을 때만 직접 전환해 주세요.",
             modifier = Modifier.padding(horizontal = 16.dp)
         ) {
@@ -324,7 +324,7 @@ fun SettingsScreen(
             ) {
                 IosSegmentedControl(
                     options = listOf(
-                        TtsEngineMode.HOME_GPU to "집 GPU (Qwen3)",
+                        TtsEngineMode.HOME_GPU to "집 GPU",
                         TtsEngineMode.ANDROID_TTS to "기기 TTS (수동)"
                     ),
                     selected = settings.engineMode,
@@ -332,6 +332,15 @@ fun SettingsScreen(
                 )
 
                 if (settings.engineMode == TtsEngineMode.HOME_GPU) {
+                    IosSegmentedControl(
+                        options = listOf(true to "Fish S2 Pro", false to "Qwen3"),
+                        selected = settings.useFish,
+                        onSelect = { fish -> viewModel.updateSettings { it.copy(useFish = fish) } }
+                    )
+                    if (settings.useFish) {
+                        Text("감정 연기 · PC에서 install_fish.bat을 한 번 실행하세요. 비상업적 이용 기준입니다.",
+                            fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                     Text(
                         "집 3080/4060 Ti PC에서 gpu_tts_server\\start_server.bat 실행 후 표시된 주소(또는 Tailscale http://100.x.x.x:8088)를 입력하세요.",
                         fontSize = 12.sp,
@@ -365,7 +374,7 @@ fun SettingsScreen(
                     }
                 } else {
                     Text(
-                        "수동으로 기기 자체 TTS(삼성/구글 한국어 음성)를 선택한 상태입니다. 집 GPU 감정 연기를 쓰려면 위에서 [집 GPU (Qwen3)]를 선택하세요.",
+                        "수동으로 기기 자체 TTS(삼성/구글 한국어 음성)를 선택한 상태입니다. 집 GPU 감정 연기를 쓰려면 위에서 [집 GPU]를 선택하세요.",
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

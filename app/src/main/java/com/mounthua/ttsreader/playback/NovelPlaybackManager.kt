@@ -786,7 +786,7 @@ class NovelPlaybackManager(
                     }
 
                     val liveSettings = settingsStore.current
-                    if (liveSettings.engineMode != initialSettings.engineMode) {
+                    if (liveSettings.engineMode != initialSettings.engineMode || liveSettings.useFish != initialSettings.useFish) {
                         return@launch
                     }
 
@@ -1123,7 +1123,7 @@ class NovelPlaybackManager(
                 player.play()
 
                 val engineLabel = when (outcome.usedEngine) {
-                    TtsEngineMode.HOME_GPU -> "집 GPU (Qwen3)"
+                    TtsEngineMode.HOME_GPU -> "집 GPU (${if (settingsStore.current.useFish) "Fish S2 Pro" else "Qwen3"})"
                     TtsEngineMode.ANDROID_TTS -> "기기 TTS"
                 }
                 onStatus("${profile.name} 미리듣기 재생 중 ($engineLabel)")
@@ -1178,7 +1178,7 @@ class NovelPlaybackManager(
         val seg = _state.value.segments.getOrNull(segmentIndex)
         val speaker = seg?.speakerName.orEmpty()
         val profile = getCharacterProfile(speaker)
-        return "$chapterId|$segmentIndex|${settings.homeGpuUrl}|${settings.engineMode}|${settings.lockVoiceConsistency}|${profile.voiceSeed}|${profile.androidPitch}|${profile.androidRate}|${seg?.emotion}"
+        return "$chapterId|$segmentIndex|${settings.homeGpuUrl}|${settings.useFish}|${settings.engineMode}|${settings.lockVoiceConsistency}|${profile.voiceSeed}|${profile.androidPitch}|${profile.androidRate}|${seg?.emotion}"
     }
 
     private fun saveProgressNow() {

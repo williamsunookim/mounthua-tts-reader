@@ -108,6 +108,7 @@ data class AppSettings(
     val chatGptCustomClientId: String = "",
     val openAiApiKey: String = "",
     val engineMode: TtsEngineMode = TtsEngineMode.HOME_GPU,
+    val useFish: Boolean = true,
     val homeGpuUrl: String = "",
     val lockVoiceConsistency: Boolean = true,
     val playbackSpeed: Float = 1.0f,

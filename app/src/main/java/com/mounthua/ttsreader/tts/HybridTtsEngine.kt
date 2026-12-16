@@ -41,7 +41,7 @@ class HybridTtsEngine(
     ): Boolean {
         return when (settings.engineMode) {
             TtsEngineMode.HOME_GPU ->
-                homeGpuTtsClient.isCached(settings.homeGpuUrl, segment, profile, settings.lockVoiceConsistency)
+                homeGpuTtsClient.isCached(settings.homeGpuUrl, segment, profile, settings.lockVoiceConsistency, settings.useFish)
             TtsEngineMode.ANDROID_TTS ->
                 androidTts.isCached(segment, profile)
         }
@@ -112,6 +112,7 @@ class HybridTtsEngine(
             TtsEngineMode.HOME_GPU -> {
                 val file = homeGpuTtsClient.synthesizeToWav(
                     rawBaseUrl = settings.homeGpuUrl,
+                    useFish = settings.useFish,
                     segment = segment,
                     profile = profile,
                     lockVoiceConsistency = settings.lockVoiceConsistency,
@@ -132,7 +133,7 @@ class HybridTtsEngine(
         profile: CharacterProfile,
         settings: AppSettings
     ): String {
-        return "${settings.homeGpuUrl}|${settings.engineMode}|${settings.lockVoiceConsistency}|${profile.name}|${profile.voiceSeed}|${profile.androidPitch}|${profile.androidRate}|${segment.chapterId}|${segment.segmentIndex}|${segment.emotion}|${segment.text.hashCode()}"
+        return "${settings.homeGpuUrl}|${settings.useFish}|${settings.engineMode}|${settings.lockVoiceConsistency}|${profile.name}|${profile.voiceSeed}|${profile.androidPitch}|${profile.androidRate}|${segment.chapterId}|${segment.segmentIndex}|${segment.emotion}|${segment.text.hashCode()}"
     }
 
     fun release() {

@@ -950,7 +950,7 @@ private fun IosPlayerDeck(
                 activeEngineUsed?.let { used ->
                     val desc = when (used) {
                         TtsEngineMode.HOME_GPU ->
-                            "집 GPU (Qwen3-TTS · 감정 연기 · seed ${currentProfile?.voiceSeed}) · 길게 눌러 재녹음/화자변경"
+                            "집 GPU · 감정 연기 · 길게 눌러 재녹음/화자변경"
                         TtsEngineMode.ANDROID_TTS ->
                             "기기 TTS (수동 모드 · 피치 ${"%.2f".format(currentProfile?.androidPitch ?: 1f)}) · 길게 눌러 화자변경"
                     }

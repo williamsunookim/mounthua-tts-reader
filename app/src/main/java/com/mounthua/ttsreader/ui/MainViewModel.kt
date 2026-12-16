@@ -265,7 +265,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateSettings(transform: (AppSettings) -> AppSettings) {
+        val before = settingsStore.current
         settingsStore.update(transform)
+        val after = settingsStore.current
+        if (before.useFish != after.useFish || before.homeGpuUrl != after.homeGpuUrl) {
+            _homeGpuTestResult.value = null
+        }
     }
 
     /**
@@ -365,12 +370,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun testHomeGpuConnection() {
-        val url = settings.value.homeGpuUrl
+        val target = settings.value
+        val url = target.homeGpuUrl
         viewModelScope.launch {
             _isTestingApi.value = true
             _homeGpuTestResult.value = "연결 확인 중..."
-            val result = app.hybridTtsEngine.homeGpuTtsClient.testConnection(url)
-            _homeGpuTestResult.value = result.fold(
+            val result = app.hybridTtsEngine.homeGpuTtsClient.testConnection(url, target.useFish)
+            val current = settingsStore.current
+            _homeGpuTestResult.value = if (current.useFish != target.useFish || current.homeGpuUrl != url) null else result.fold(
                 onSuccess = { it },
                 onFailure = { "연결 실패: ${it.message}" }
             )

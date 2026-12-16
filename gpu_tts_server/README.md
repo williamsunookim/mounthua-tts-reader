@@ -1,28 +1,22 @@
-# 화산낭독 집 GPU 감정 TTS 서버 (Qwen3-TTS)
+## 화산낭독 3.0 · Fish S2 Pro
 
-## 한국어 낭독 미리 듣기
+집 GPU의 기본 모델은 Fish S2 Pro Q4_K입니다. 설정 → 음성 합성 → 집 GPU에서 Qwen3로 전환할 수 있습니다. 기기 TTS를 선택해 둔 경우에는 기존 설정을 유지합니다.
 
-서버를 종료한 뒤 이 폴더에서 PowerShell로 `.\.venv\Scripts\python.exe preview.py`를 실행하면 나레이션과 속삭이는 대사를 한 파일로 합쳐 `preview.wav`에 저장합니다. 기존 미리 듣기 파일은 덮어씁니다.
+1. PC 서버를 종료하고 MountHuaServer-v3.0.0.zip 속 gpu_tts_server 폴더를 기존 폴더에 병합하세요. 기존 .venv, models, cache는 유지하세요.
+2. 새 PC에서는 install_server.bat을 먼저 실행하세요. Fish를 처음 설치할 때는 [이용 조건](https://huggingface.co/fishaudio/s2-pro/blob/main/LICENSE.md)을 확인하고 install_fish.bat을 실행하세요. Windows x64 및 NVIDIA CUDA 환경에서 약 5.5GB를 다운로드합니다. 상업적 사용에는 별도 라이선스가 필요합니다.
+3. start_server.bat을 실행하고 APK를 설치한 뒤 앱 설정에서 서버 주소와 연결 상태를 확인하세요. 공개 인터넷에 서버 포트를 노출하지 마세요.
 
-새 음성은 문장마다 음량을 조절하고 처음과 끝 5ms에 페이드를 적용합니다. 나레이션에는 한국어 발음과 호흡을 위한 고정 연기 지시를 사용합니다. 변경 사항을 적용하려면 PC 서버를 다시 시작하고 앱을 업데이트하세요. 기존 앱에서는 이미 저장된 문장을 재녹음해야 새 음성이 들립니다.
+첨부된 preview.wav는 Fish로 합성한 창작 예문입니다. 나레이션은 고정 남성 음성이고 대사는 감정에 맞춰 연기합니다. 기준 음성 9개를 인물별로 고정 배정해 일부 인물은 같은 음색을 공유합니다. 처음 합성할 때 문장마다 모델을 로드하므로 화 단위 사전 생성을 권장합니다. 재생성한 음성은 엔진별로 캐시합니다.
 
-집 PC의 NVIDIA GPU(RTX 3080 / 4060 Ti 등)에서 **완전 무료(0원)·무제한**으로 한국어 감정 연기 TTS(`Qwen3-TTS CustomVoice`)를 구동해 갤럭시 S23 Ultra의 `화산낭독` 앱으로 스트리밍하는 로컬 서버입니다.
+APK는 디버그 서명 빌드입니다. 이전 설치본과 서명이 다르면 덮어쓰기가 불가능합니다. 앱을 삭제하면 저장 데이터도 지워지니 주의하세요.
 
-## 새 PC(예: RTX 3080) 3단계 원클릭 설치
-1. 저장소 다운로드:
-   ```bash
-   git clone https://github.com/williamsunookim/mounthua-tts-reader.git
-   ```
-2. `gpu_tts_server\install_server.bat` 더블 클릭 *(관리자 권한 실행 시 방화벽 8088 자동 허용, `uv` + Python 3.12 + PyTorch CUDA + `qwen-tts` 자동 설치)*
-3. `gpu_tts_server\start_server.bat` 더블 클릭 *(최초 1회 `Qwen3-TTS-12Hz-1.7B-CustomVoice` 자동 다운로드 후 서버 시작)*
+## 서버 동작
 
-## 서버 켜기 / 끄기
-- **켜기**:
-  - `start_server.bat` — 자동 모드 *(여유 VRAM 5.2GB 이상이면 `1.7B`, 미만이면 `0.6B` 자동 로드)*
-  - `start_server_1.7b.bat` — `1.7B` 최고 감정 연기 강제
-  - `start_server_0.6b.bat` — `0.6B` 초고속 실시간 강제
-- **끄기**:
-  - 터미널 창에서 `Ctrl + C` 또는 `X` 닫기, 또는 `stop_server.bat` 더블 클릭
+- Fish 요청은 /v1/tts/fish, Qwen 요청은 기존 /v1/tts 경로를 사용합니다. /health의 fish_ready는 GPU와 파일 존재 여부를 확인합니다.
+- [audio.cpp](https://github.com/0xShug0/audio.cpp) CUDA 12.4와 [S2 Pro Q4_K](https://huggingface.co/abhinand/Fish-Audio-S2-Pro-Q4_K-GGUF-audiocpp)를 별도로 내려받아 SHA-256을 검증합니다. 모델 가중치는 ZIP에 포함하지 않습니다.
+- voices 폴더의 기준 음성은 Qwen3-TTS 1.7B CustomVoice로 합성했습니다. Fish는 감정과 독백 태그를 사용하며 자유 형식 연기 지시는 Qwen에만 전달됩니다.
+- Qwen은 처음 요청할 때 로드됩니다. start_server_1.7b.bat과 start_server_0.6b.bat은 Qwen 크기만 지정합니다.
+- 서버를 종료한 뒤 PowerShell에서 ` .\.venv\Scripts\python.exe preview.py`를 실행하면 preview.wav를 새로 만듭니다. 두 모델 설치 후 check_engines.py로 전환과 캐시를 검사할 수 있습니다.
 
 ## 외부망(LTE/5G · 먼 곳)에서 접속하기 (Tailscale 추천)
 1. 3080 PC 전원 설정에서 **절전 모드: 안 함**으로 설정

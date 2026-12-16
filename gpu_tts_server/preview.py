@@ -10,7 +10,6 @@ import server
 
 
 async def main():
-    await server.on_startup()
     lines = [
         server.TtsRequest(text="새벽 안개가 걷히자, 산등성이 너머로 작은 불빛 하나가 보였다.", segment_type="NARRATION"),
         server.TtsRequest(text="잠깐만요. 저기, 누가 우리를 기다리고 있는 것 같아요.", speaker="Sohee", emotion="속삭임"),
@@ -18,7 +17,7 @@ async def main():
     ]
     parts = []
     for line in lines:
-        response = await server.synthesize_endpoint(line)
+        response = await server.fish_endpoint(line)
         samples, rate = sf.read(io.BytesIO(response.body))
         if parts:
             if rate != previous_rate:

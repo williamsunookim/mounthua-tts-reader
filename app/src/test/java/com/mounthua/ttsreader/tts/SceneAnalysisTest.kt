@@ -77,7 +77,9 @@ class SceneAnalysisTest {
 
     @Test fun gpuCacheSeparatesActingButKeepsNarrationStable() {
         val client = HomeGpuTtsClient(AudioCacheManager(File("build/test-audio")))
-        fun key(line: DialogueSegment) = client.buildCacheKey("http://localhost:8088", line, cast.first(), true)
+        fun key(line: DialogueSegment, fish: Boolean = true) =
+            client.buildCacheKey("http://localhost:8088", line, cast.first(), true, fish)
+        assertNotEquals(key(line(1)), key(line(1), false))
         assertNotEquals(key(line(1)), key(line(1).copy(actingNote = "분노를 억누르며")))
         val narrator = line(1).copy(segmentType = SegmentType.NARRATION)
         assertEquals(key(narrator), key(narrator.copy(actingNote = "강하게")))

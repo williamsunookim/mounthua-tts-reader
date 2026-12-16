@@ -19,12 +19,12 @@ class HomeGpuTtsClient(
     private val cache: AudioCacheManager,
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(6, TimeUnit.SECONDS)
-        .readTimeout(90, TimeUnit.SECONDS)
+        .readTimeout(240, TimeUnit.SECONDS)
         .writeTimeout(15, TimeUnit.SECONDS)
         .build()
 ) {
 
-    suspend fun testConnection(rawBaseUrl: String): Result<String> = withContext(Dispatchers.IO) {
+    suspend fun testConnection(rawBaseUrl: String, useFish: Boolean): Result<String> = withContext(Dispatchers.IO) {
         val baseUrl = normalizeUrl(rawBaseUrl)
         if (baseUrl.isBlank()) {
             return@withContext Result.failure(IllegalArgumentException("집 GPU 서버 주소를 입력해 주세요. (예: http://192.168.0.10:8088)"))
@@ -36,7 +36,8 @@ class HomeGpuTtsClient(
                 if (!response.isSuccessful) error("HTTP ${response.code}: ${body.take(120)}")
                 val json = JSONObject(body)
                 val gpu = json.optString("gpu", "GPU")
-                val model = json.optString("model", "Qwen3-TTS").substringAfterLast('/')
+                if (useFish && !json.optBoolean("fish_ready")) error("PC 서버를 v3으로 업데이트하고 install_fish.bat을 실행하세요.")
+                val model = if (useFish) "Fish S2 Pro" else json.optString("model", "Qwen3-TTS").substringAfterLast('/')
                 val freeVram = json.optDouble("free_vram_gb", 0.0)
                 "연결 성공 · $gpu ($model, 여유 VRAM ${"%.1f".format(freeVram)}GB)"
             }
@@ -47,7 +48,8 @@ class HomeGpuTtsClient(
         rawBaseUrl: String,
         segment: DialogueSegment,
         profile: CharacterProfile,
-        lockVoiceConsistency: Boolean = true
+        lockVoiceConsistency: Boolean = true,
+        useFish: Boolean
     ): String? {
         val baseUrl = normalizeUrl(rawBaseUrl)
         val spokenText = GeminiTtsClient.cleanTextForSpeech(segment.text)
@@ -55,7 +57,7 @@ class HomeGpuTtsClient(
         val normalizedEmotion = GeminiTtsClient.normalizeEmotion(segment.emotion)
         val anchor = profile.actingPrompt.ifBlank { profile.personality }
         val actingForRequest = direction(anchor, segment, lockVoiceConsistency)
-        return "homegpu|v4|$baseUrl|${profile.name}|${profile.voiceSeed}|$normalizedEmotion|$actingForRequest|${segment.segmentType}|$spokenText"
+        return "homegpu|v5|$useFish|${profile.gender}|${profile.ageGroup}|$baseUrl|${profile.name}|${profile.voiceSeed}|$normalizedEmotion|$actingForRequest|${segment.segmentType}|$spokenText"
     }
 
     private fun direction(anchor: String, segment: DialogueSegment, locked: Boolean): String {
@@ -70,9 +72,10 @@ class HomeGpuTtsClient(
         rawBaseUrl: String,
         segment: DialogueSegment,
         profile: CharacterProfile,
-        lockVoiceConsistency: Boolean = true
+        lockVoiceConsistency: Boolean = true,
+        useFish: Boolean
     ): Boolean {
-        val key = buildCacheKey(rawBaseUrl, segment, profile, lockVoiceConsistency) ?: return false
+        val key = buildCacheKey(rawBaseUrl, segment, profile, lockVoiceConsistency, useFish) ?: return false
         return cache.getExisting(key) != null
     }
 
@@ -81,6 +84,7 @@ class HomeGpuTtsClient(
         segment: DialogueSegment,
         profile: CharacterProfile,
         lockVoiceConsistency: Boolean = true,
+        useFish: Boolean,
         forceRegenerate: Boolean = false
     ): File = withContext(Dispatchers.IO) {
         val baseUrl = normalizeUrl(rawBaseUrl)
@@ -93,7 +97,7 @@ class HomeGpuTtsClient(
         val anchor = profile.actingPrompt.ifBlank { profile.personality }
         val actingForRequest = direction(anchor, segment, lockVoiceConsistency)
 
-        val cacheKey = buildCacheKey(rawBaseUrl, segment, profile, lockVoiceConsistency)!!
+        val cacheKey = buildCacheKey(rawBaseUrl, segment, profile, lockVoiceConsistency, useFish)!!
         if (forceRegenerate) {
             cache.remove(cacheKey)
         } else {
@@ -113,7 +117,7 @@ class HomeGpuTtsClient(
         }
 
         val request = Request.Builder()
-            .url("$baseUrl/v1/tts")
+            .url(if (useFish) "$baseUrl/v1/tts/fish" else "$baseUrl/v1/tts")
             .post(payload.toString().toRequestBody(GeminiDialogueAnalyzer.JSON_MEDIA_TYPE))
             .build()
 

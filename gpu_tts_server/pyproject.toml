@@ -1,7 +1,7 @@
 [project]
 name = "mounthua-gpu-tts-server"
-version = "1.1.0"
-description = "Home GPU Korean Emotional TTS Server (Faster Qwen3-TTS with CUDA Graphs) for Mount Hua TTS Reader"
+version = "3.0.0"
+description = "Home GPU Korean Emotional TTS Server (Fish S2 Pro and Faster Qwen3-TTS) for Mount Hua TTS Reader"
 requires-python = ">=3.10,<3.13"
 dependencies = [
     "faster-qwen3-tts>=0.5.0",
