@@ -207,7 +207,11 @@ def is_narration_request(speaker_name: str, segment_type: str) -> bool:
 
 def build_instruct(req: TtsRequest) -> Optional[str]:
     if is_narration_request(req.speaker, req.segment_type):
-        return None
+        return (
+            "한국어 오디오북을 읽는 차분한 전문 성우처럼 낭독해 줘. "
+            "낮고 따뜻한 음색과 일정한 속도를 유지하고, 의미 단위로 자연스럽게 쉬어 줘. "
+            "받침과 문장 끝은 또렷하게 발음하고 과장된 억양은 피해 줘."
+        )
 
     emotion_key = req.emotion.strip()
     emotion_cue = EMOTION_DIRECTIONS.get(emotion_key)
@@ -224,6 +228,26 @@ def build_instruct(req: TtsRequest) -> Optional[str]:
 
 
 def wav_bytes_from_array(audio: np.ndarray, sample_rate: int) -> bytes:
+    # One gain per utterance preserves the dynamics within each line.
+    audio = np.asarray(audio, dtype=np.float32).reshape(-1).copy()
+    if not audio.size or not np.isfinite(audio).all():
+        raise ValueError("Invalid TTS waveform")
+    peak = float(np.max(np.abs(audio)))
+    if peak < 1e-5:
+        raise ValueError("Silent TTS waveform")
+    frame = max(1, sample_rate // 50)
+    padded = np.pad(audio, (0, -audio.size % frame))
+    power = np.mean(padded.reshape(-1, frame) ** 2, axis=1)
+    active = power[power >= power.max() * 0.001]
+    rms = float(np.sqrt(active.mean()))
+    # Target -20 dBFS, limit boosts to 6 dB and leave 1 dB peak headroom.
+    gain = min(2.0, max(0.5, 0.1 / rms), 0.89 / peak)
+    audio *= gain
+    fade = min(sample_rate // 200, audio.size // 2)
+    if fade:
+        ramp = np.linspace(0, 1, fade, dtype=np.float32)
+        audio[:fade] *= ramp
+        audio[-fade:] *= ramp[::-1]
     buf = io.BytesIO()
     sf.write(buf, audio, sample_rate, format="WAV", subtype="PCM_16")
     return buf.getvalue()
@@ -339,7 +363,7 @@ async def synthesize_endpoint(req: TtsRequest):
     instruct = build_instruct(req)
 
     cache_key = hashlib.sha256(
-        f"v3|{_loaded_model_id}|{speaker}|{narrator_locked}|{req.seed}|{instruct or ''}|{text}".encode("utf-8")
+        f"v4|{_loaded_model_id}|{speaker}|{narrator_locked}|{req.seed}|{instruct or ''}|{text}".encode("utf-8")
     ).hexdigest()[:32]
     cache_file = _cache_dir / f"{cache_key}.wav"
 

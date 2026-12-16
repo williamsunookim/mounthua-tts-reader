@@ -55,7 +55,7 @@ class HomeGpuTtsClient(
         val normalizedEmotion = GeminiTtsClient.normalizeEmotion(segment.emotion)
         val anchor = profile.actingPrompt.ifBlank { profile.personality }
         val actingForRequest = direction(anchor, segment, lockVoiceConsistency)
-        return "homegpu|$baseUrl|${profile.name}|${profile.voiceSeed}|$normalizedEmotion|$actingForRequest|${segment.segmentType}|$spokenText"
+        return "homegpu|v4|$baseUrl|${profile.name}|${profile.voiceSeed}|$normalizedEmotion|$actingForRequest|${segment.segmentType}|$spokenText"
     }
 
     private fun direction(anchor: String, segment: DialogueSegment, locked: Boolean): String {
